@@ -557,6 +557,15 @@ export default function PaymentsPage() {
               }}
               path={debtors ? "/api/v1/payments/debtors/export" : "/api/v1/payments/export"}
             />
+            <ExportButton
+              label="Excel по потокам"
+              params={{
+                branch_id: filters.branch ?? undefined,
+                cohort_id: filters.cohort ?? undefined,
+                state: filters.state === "active" ? undefined : filters.state,
+              }}
+              path="/api/v1/payments/by-cohort/export"
+            />
             {addButton}
           </>
         }

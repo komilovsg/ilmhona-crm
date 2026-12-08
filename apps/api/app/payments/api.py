@@ -71,6 +71,7 @@ from app.models import (
     PaymentHold,
     Student,
 )
+from app.payments.cohort_export import cohort_sheets
 from app.payments.errors import (
     DISCOUNT_NO_PRICE,
     DISCOUNT_REASON_REQUIRED,
@@ -684,6 +685,28 @@ async def list_followups(enrollment_id: uuid.UUID, p: View, db: DB) -> list[dict
         )
     ).all()
     return [followup_out(f, name) for f, name in rows]
+
+
+@router.get("/by-cohort/export")
+async def export_by_cohort(
+    p: View,
+    db: DB,
+    branch_id: uuid.UUID | None = None,
+    cohort_id: uuid.UUID | None = None,
+    state: CohortState = "active",
+) -> Response:
+    """One file: a sheet per cohort with all its students (who pays and who does not)."""
+    sheets = await cohort_sheets(
+        db, p, branch_id, cohort_id, None if state == "all" else CohortStates[state]
+    )
+    return await workbook_response(
+        db,
+        p,
+        entity="payment_by_cohort",
+        slug="oplaty-po-potokam",
+        sheets=sheets,
+        filters={"branch_id": branch_id, "cohort": cohort_id, "state": state},
+    )
 
 
 @router.get("/by-cohort/{cohort_id}")
