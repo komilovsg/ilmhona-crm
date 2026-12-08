@@ -183,6 +183,8 @@ export type SalaryRow = {
   branch_name: string | null;
   /** First day of the month, `YYYY-MM-01`. */
   period: string;
+  /** A payout stored for a month that is not in the cohort's schedule («вне графика»): rate 0. */
+  extra?: boolean;
   rate: Money;
   paid: Money;
   due: Money;

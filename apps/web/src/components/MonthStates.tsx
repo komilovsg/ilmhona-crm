@@ -7,6 +7,7 @@ const KIND: Record<MonthKind, string> = {
   awaiting: "border border-dashed border-warning bg-warning/15 text-warning-700 dark:text-warning",
   unpaid: "bg-danger/15 text-danger",
   future: "bg-default-100 text-default-500",
+  extra: "border border-dashed border-default-300 bg-default-100 text-default-600",
 };
 
 const LEGEND: { kind: MonthKind; text: string }[] = [
@@ -14,11 +15,13 @@ const LEGEND: { kind: MonthKind; text: string }[] = [
   { kind: "awaiting", text: "ожидает подтверждения" },
   { kind: "unpaid", text: "не оплачен" },
   { kind: "future", text: "не наступил" },
+  { kind: "extra", text: "вне графика" },
 ];
 
 /**
  * The months of an enrollment as small numbered marks: оплачен (green), ожидает подтверждения (amber, dashed),
- * не оплачен (red: the month began, not covered), не наступил (grey). Partial months are spelled out below.
+ * не оплачен (red: the month began, not covered), не наступил (grey), вне графика (grey, dashed: a payment
+ * stored for a month past the cohort's count). Partial months are spelled out below.
  * `onPick` makes the months that still take a payment (started, not covered) buttons; `legend` spells
  * the colours out under the marks.
  */
@@ -35,7 +38,7 @@ export function MonthStates({
 }) {
   if (!states.length) return null;
   // spelled out: partial months and old-system overpayments («переплата N TJS»)
-  const partial = states.filter((s) => (s.state === "частично" && s.started !== false) || Number(s.overpaid ?? 0) > 0);
+  const partial = states.filter((s) => s.extra || (s.state === "частично" && s.started !== false) || Number(s.overpaid ?? 0) > 0);
   const present = new Set(states.map(monthKind));
 
   return (

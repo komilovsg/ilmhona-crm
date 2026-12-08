@@ -37,7 +37,7 @@ from app.importer import parse as p
 from app.importer.report import Recon, Report
 from app.leads.hygiene import neutral
 from app.metrics import enrollment_counts, enrollment_results, grading, student_counts
-from app.metrics.money import cohort_periods, income_total
+from app.metrics.money import billing_month_start, first_of_month, income_total, month_index
 from app.metrics.reports import graduate_count
 from app.models import (
     AppUser,
@@ -1534,9 +1534,15 @@ class Importer:
                 )
                 continue
             # the work month: the cohort's n-th month; without a usable n, the month of payment
-            periods = cohort_periods(ctx.obj.start_date, ctx.obj.end_date)
+            # the old system numbered the calendar months the cohort runs over; a repeated import
+            # must give the same period (it is part of the ref), whatever the cohort's count is
+            start, end = ctx.obj.start_date, ctx.obj.end_date
             n = p.to_int(month_no)
-            period = periods[n - 1] if n and 1 <= n <= len(periods) else paid.replace(day=1)
+            period = (
+                first_of_month(billing_month_start(start, n))
+                if n and 1 <= n <= month_index(end) - month_index(start) + 1
+                else paid.replace(day=1)
+            )
             ref = p.make_ref("INSTRUCTOR_PAYMENTS", pid, cohort_old, person.key, period)
             if ref in seen_refs:
                 rep.merged["INSTRUCTOR_PAYMENTS"] += 1

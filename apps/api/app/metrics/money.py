@@ -1,14 +1,20 @@
 """Money numbers (SPEC «Метрики»): the one place that computes them.
 
-- A cohort runs over calendar months: `cohort_months` = months from the start month to the end
-  month, inclusive. Payment `month_no` is 1..cohort_months; the salary period is the first day of
-  the month.
+- A cohort's months are counted from its start date, not by the calendar: month k begins on
+  `billing_month_start` (the start date + k−1 months, the day clamped to the month's length), and
+  a tail shorter than `TAIL_DAYS` is not a month, so 04.11–04.12 is one month (`auto_months`).
+  The cohort's «месяцев к оплате» replaces the count when it is set (`cohort_months`). Payment
+  `month_no` is 1..cohort_months; the salary period of a month is the first day of the calendar
+  month it begins in.
 - Only a confirmed payment counts. Per enrollment: paid = confirmed sum (money received),
   discount = discounts of the confirmed payments, paid months = months whose pending + confirmed
   payments and their discounts reach the price (the payment cap's «full»), expected =
-  price_month × months started since enrollment (from the later of the enrollment month and the
-  cohort start month, to the earlier of this month and the cohort's last month),
-  debt = max(expected − paid − discount, 0). An expelled student owes nothing more: debt 0.
+  price_month × months owed (`owed_month_numbers`: from the month the student is billed since to
+  the month today is in, a month being owed from the day it begins, never past the cohort's
+  count), debt = max(expected − paid − discount, 0). A payment stored for a month past the count
+  (the count was larger once) still counts as money paid; its month is listed after the cohort's
+  months as `extra` («вне графика»): never owed, never «paid months». An expelled student owes
+  nothing more: debt 0.
 - Donors (`app.donors.funding`): a donor-funded enrollment, and one marked «не платит», owes
   nothing (its price is 0) and is never a debtor, nor in this month's expected money, nor in the
   payment form's choices. After a move from either to paying themself (`pays_from`) the months
@@ -22,12 +28,13 @@
   schedule; ads = budgets of the campaigns that started in the period (stage 3); profit = income −
   ads − payroll. With a period: income by payment date, payroll by payout date, ads by start date.
   Discounts (confirmed payments, by payment date) are reported next to income, never inside it.
-- Salary schedule: every month a cohort (not cancelled, with an instructor) runs × the cohort's
+- Salary schedule: every month of a cohort (not cancelled, with an instructor) × the cohort's
   rate. Paid = payouts actually made; due = max(rate − paid, 0).
 - Instructor card (#17): cohorts, students, income from own cohorts, payouts. No «efficiency %».
 """
 
 import uuid
+from calendar import monthrange
 from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -83,22 +90,79 @@ def first_of_month(d: date) -> date:
     return d.replace(day=1)
 
 
-def cohort_months(start: date, end: date) -> int:
-    return month_index(end) - month_index(start) + 1
+# a tail shorter than a week is not a new payable month
+TAIL_DAYS = 7
 
 
-def cohort_periods(start: date, end: date) -> list[date]:
-    """First day of every month the cohort runs."""
-    first = month_index(start)
+def billing_month_start(start: date, k: int) -> date:
+    """The day month `k` (from 1) of a cohort begins: the start date + k−1 calendar months, the
+    day clamped to the month's last day (31.01 -> 28.02 -> 31.03: always from the start date)."""
+    index = month_index(start) + k - 1
+    year, month = index // 12, index % 12 + 1
+    return date(year, month, min(start.day, monthrange(year, month)[1]))
+
+
+def auto_months(start: date, end: date) -> int:
+    """A cohort's months by its dates: the months that begin at least `TAIL_DAYS` before the end,
+    never less than one (04.11–04.12 is 1, 04.11–20.12 is 2)."""
+    n = 0
+    while (end - billing_month_start(start, n + 1)).days >= TAIL_DAYS:
+        n += 1
+    return max(n, 1)
+
+
+def cohort_months(start: date, end: date, manual: int | None = None) -> int:
+    """How many months a student of the cohort pays for: the cohort's «месяцев к оплате»
+    (`Cohort.billing_months`) when set, else by the dates."""
+    return manual if manual is not None else auto_months(start, end)
+
+
+def billing_month_of(start: date, d: date) -> int:
+    """The month of the cohort `d` is in: the last one that has begun by `d` (1 before the
+    start)."""
+    k = month_index(d) - month_index(start) + 1
+    if k > 1 and billing_month_start(start, k) > d:
+        k -= 1
+    return max(k, 1)
+
+
+def cohort_periods(start: date, end: date, manual: int | None = None) -> list[date]:
+    """The calendar month (its first day) each month of the cohort begins in."""
     return [
-        date((first + i) // 12, (first + i) % 12 + 1, 1) for i in range(cohort_months(start, end))
+        first_of_month(billing_month_start(start, k))
+        for k in range(1, cohort_months(start, end, manual) + 1)
     ]
 
 
-def expected_months(enrolled_on: date, start: date, end: date, on: date) -> int:
-    first = max(month_index(enrolled_on), month_index(start))
-    last = min(month_index(on), month_index(end))
-    return max(0, last - first + 1)
+def owed_month_numbers(
+    since: datetime, start: date, end: date, on: date, manual: int | None = None
+) -> range:
+    """`month_no`s owed on the day `on` by a student billed since `since` (`BILLED_SINCE`): from
+    the month `since` is in to the month `on` is in, within the cohort's count. A month is owed
+    from the day it begins, so nothing is owed before the start; a student billed since a day
+    past the last month owes nothing."""
+    if on < start:
+        return range(0)
+    first = billing_month_of(start, since.astimezone(TZ).date())
+    last = min(billing_month_of(start, on), cohort_months(start, end, manual))
+    return range(first, max(last, first - 1) + 1)
+
+
+def expected_months(
+    since: datetime, start: date, end: date, on: date, manual: int | None = None
+) -> int:
+    """How many months `owed_month_numbers` holds."""
+    return len(owed_month_numbers(since, start, end, on, manual))
+
+
+def calendar_month_no(
+    since: datetime, start: date, end: date, on: date, manual: int | None = None
+) -> int | None:
+    """The `month_no` that begins in the calendar month of `on`, when the student owes it by the
+    end of that calendar month («ожидается в этом месяце»); None when there is none."""
+    k = month_index(on) - month_index(start) + 1
+    month_last = on.replace(day=monthrange(on.year, on.month)[1])
+    return k if k in owed_month_numbers(since, start, end, month_last, manual) else None
 
 
 def debtor_where() -> list[ColumnElement[bool]]:
@@ -139,13 +203,14 @@ async def debt_summary(
                 BILLED_PRICE,
                 Cohort.start_date,
                 Cohort.end_date,
+                Cohort.billing_months,
             )
             .select_from(Enrollment)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
             .where(*cohort_where, *debtor_where())
         )
     ).all()
-    by = await enrollment_money_rows(db, [(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows], on)
+    by = await enrollment_money_rows(db, [tuple(r) for r in rows], on)
     return (
         sum(1 for m in by.values() if m["debt"] > 0),
         money(sum((m["debt"] for m in by.values()), ZERO)),
@@ -204,9 +269,11 @@ async def payment_totals(db: AsyncSession, where: Sequence[ColumnElement[bool]])
     }
 
 
-# (enrollment id, billed since, status, billed price, cohort start, cohort end): BILLED_SINCE /
-# BILLED_PRICE (`billed`), never the raw enrolled_at / price_month
-MoneyRow = tuple[uuid.UUID, datetime, str, Decimal, date, date]
+# (enrollment id, billed since, status, billed price, cohort start, cohort end, the cohort's
+# «месяцев к оплате» or None): BILLED_SINCE / BILLED_PRICE (`billed`), never the raw
+# enrolled_at / price_month
+MoneyRow = tuple[uuid.UUID, datetime, str, Decimal, date, date, int | None]
+MONEY_ROW = 7  # a select that starts with these columns gives its MoneyRow as `row[:MONEY_ROW]`
 
 
 async def enrollment_money(
@@ -216,7 +283,7 @@ async def enrollment_money(
     plain: list[MoneyRow] = []
     for e, c in rows:
         since, price = billed(e, c)
-        plain.append((e.id, since, e.status, price, c.start_date, c.end_date))
+        plain.append((e.id, since, e.status, price, c.start_date, c.end_date, c.billing_months))
     return await enrollment_money_rows(db, plain, on)
 
 
@@ -260,11 +327,12 @@ async def enrollment_money_rows(
             if confirmed_m:
                 confirmed[i][m] = money(confirmed_m)
     out: dict[uuid.UUID, dict[str, Any]] = {}
-    for eid, enrolled_at, status, price, start, end in rows:
+    for eid, since, status, price, start, end, manual in rows:
+        # every confirmed payment counts, also one for a month past the cohort's count
         total, off = received[eid], money(sum(confirmed_off[eid].values(), ZERO))
-        local = enrolled_at.astimezone(TZ).date()
-        expected = price * expected_months(local, start, end, on)
-        owed = owed_month_numbers(enrolled_at, start, end, on)
+        owed = owed_month_numbers(since, start, end, on, manual)
+        expected = price * len(owed)
+        count = cohort_months(start, end, manual)
         states = [
             month_info(
                 m,
@@ -276,13 +344,31 @@ async def enrollment_money_rows(
                 discount[eid].get(m, ZERO),
                 confirmed_off[eid].get(m, ZERO),
             )
-            for m in range(1, cohort_months(start, end) + 1)
+            for m in range(1, count + 1)
+        ]
+        # months past the count that hold a payment: shown, never owed
+        states += [
+            month_info(
+                m,
+                entered[eid][m],
+                pending[eid].get(m, ZERO),
+                price,
+                confirmed[eid].get(m, ZERO),
+                False,
+                discount[eid].get(m, ZERO),
+                confirmed_off[eid].get(m, ZERO),
+                extra=True,
+            )
+            for m in sorted(entered[eid])
+            if m > count
         ]
         out[eid] = {
             "paid": total,
             "discount": off,
             # one definition with the payment cap: pending + confirmed reach the price
-            "paid_months": [st["month_no"] for st in states if st["state"] == MONTH_PAID],
+            "paid_months": [
+                st["month_no"] for st in states if st["state"] == MONTH_PAID and not st["extra"]
+            ],
             "expected": expected,
             "debt": debt_of(expected, total + off, status),
             "month_states": states,
@@ -314,6 +400,8 @@ def month_info(
     started: bool = True,
     discount: Decimal = ZERO,
     confirmed_discount: Decimal = ZERO,
+    *,
+    extra: bool = False,
 ) -> dict[str, Any]:
     """The state of one month of an enrollment (pending + confirmed count, like the payment rule):
     оплачен (reaches the price), частично (something, less than the price), не оплачен.
@@ -321,7 +409,8 @@ def month_info(
     the result is the money only, `discount` what the month's discount takes off
     (`confirmed_discount`: of the confirmed payments).
     `awaiting`: «оплачен» only thanks to pending payments: the debt (confirmed only) still counts
-    the month, `due_remaining` is what the debt counts for it. `started`: the month has begun."""
+    the month, `due_remaining` is what the debt counts for it. `started`: the month has begun.
+    `extra`: a month past the cohort's count that holds a payment («вне графика»)."""
     if confirmed is None:
         confirmed = entered - pending
     if month_full(entered, price) or (price <= 0 and entered > 0):
@@ -335,6 +424,7 @@ def month_info(
         "month_no": month_no,
         "awaiting": awaiting,
         "started": started,
+        "extra": extra,
         "confirmed": confirmed,
         "due_remaining": max(price - confirmed, ZERO) if awaiting else max(price - entered, ZERO),
         "paid": entered - discount,
@@ -347,14 +437,6 @@ def month_info(
         "overpaid": max(entered - price, ZERO) if price > 0 else ZERO,
         "state": state,
     }
-
-
-def owed_month_numbers(enrolled_at: datetime, start: date, end: date, on: date) -> range:
-    """`month_no`s the student has started so far (the months `expected_months` counts)."""
-    first_index = month_index(start)
-    first = max(month_index(enrolled_at.astimezone(TZ).date()), first_index)
-    last = min(month_index(on), month_index(end))
-    return range(first - first_index + 1, last - first_index + 2)
 
 
 async def month_sums(
@@ -601,8 +683,10 @@ async def salary_rows(
     instructor_id: uuid.UUID | None = None,
     on: date | None = None,
 ) -> list[dict[str, Any]]:
-    """The payout schedule: one row per cohort × month it runs (cohorts without an instructor or
-    cancelled have none), with the payout made for it, if any."""
+    """The payout schedule: one row per cohort × month of it (cohorts without an instructor or
+    cancelled have none), with the payout made for it, if any. A payout stored for a month that
+    is not in the schedule (the cohort got shorter) keeps a row of its own, `extra` («вне
+    графика», nothing expected), so it can still be edited or deleted."""
     on = on or today()
     this_month = first_of_month(on)
     where = [Cohort.instructor_id.is_not(None), Cohort.status != CANCELLED, *cohort_where]
@@ -627,11 +711,17 @@ async def salary_rows(
         payouts = {(po.instructor_id, po.cohort_id, po.period): po for po in found.scalars()}
     rows: list[dict[str, Any]] = []
     for c, instructor, course in cohorts:
-        for period in cohort_periods(c.start_date, c.end_date):
+        planned = cohort_periods(c.start_date, c.end_date, c.billing_months)
+        stored = {k[2] for k in payouts if k[:2] == (c.instructor_id, c.id)}
+        for period in sorted({*planned, *stored}):
             po = payouts.get((c.instructor_id, c.id, period))  # type: ignore[arg-type]
+            extra = period not in planned
+            rate = ZERO if extra else c.instructor_rate
             paid = po.amount if po else ZERO
-            due = max(c.instructor_rate - paid, ZERO)
-            if po and due == 0:
+            due = max(rate - paid, ZERO)
+            if extra:
+                state = "вне графика"
+            elif po and due == 0:
                 state = "выплачено"
             elif po:
                 state = "частично"
@@ -647,7 +737,8 @@ async def salary_rows(
                     "course_name": course,
                     "branch_id": c.branch_id,
                     "period": period,
-                    "rate": c.instructor_rate,
+                    "extra": extra,
+                    "rate": rate,
                     "paid": paid,
                     "due": due,
                     "state": state,
@@ -685,6 +776,10 @@ async def salary_summary(
 
 
 __all__ = [
+    "auto_months",
+    "billing_month_of",
+    "billing_month_start",
+    "calendar_month_no",
     "cohort_income",
     "cohort_months",
     "cohort_payers",
@@ -699,6 +794,7 @@ __all__ = [
     "instructor_stats",
     "month_full",
     "month_sums",
+    "owed_month_numbers",
     "payment_totals",
     "payroll_total",
     "salary_rows",

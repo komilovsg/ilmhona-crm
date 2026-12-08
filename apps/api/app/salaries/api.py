@@ -406,7 +406,7 @@ async def create_payout(body: PayoutIn, p: Change, db: DB) -> dict[str, Any]:
     if cohort.instructor_id is None:
         raise DomainError(COHORT_NO_INSTRUCTOR)
     period = first_of_month(body.period)
-    if period not in cohort_periods(cohort.start_date, cohort.end_date):
+    if period not in cohort_periods(cohort.start_date, cohort.end_date, cohort.billing_months):
         raise DomainError(PAYOUT_PERIOD_INVALID)
     po = InstructorPayout(
         instructor_id=cohort.instructor_id,

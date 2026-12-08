@@ -46,7 +46,7 @@ function RowActions({ r, a }: { r: SalaryRow; a: Actions }) {
       <RowMenu
         actions={[
           ...(r.payout ? [{ key: "pay", label: "Изменить выплату", icon: "edit" }] : []),
-          { key: "rate", label: "Изменить ставку потока", icon: "payments" },
+          ...(r.extra ? [] : [{ key: "rate", label: "Изменить ставку потока", icon: "payments" }]),
         ]}
         label={`Действия: ${r.instructor_name}, ${r.cohort_code}, ${monthLabel(r.period)}`}
         onAction={(k) => (k === "rate" ? a.onRate(r) : a.onPay(r))}

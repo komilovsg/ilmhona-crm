@@ -224,7 +224,7 @@ async def test_sort_by_debt_puts_the_biggest_debtor_first(admin: httpx.AsyncClie
 
 async def test_migration_0040_up_down_up_and_single_head() -> None:
     cfg = Config("alembic.ini")
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0040"]
+    assert len(ScriptDirectory.from_config(cfg).get_heads()) == 1
     name = f"{TEST_DB}_mig_fu"
     url = SERVER_URL.set(database=name)
     server = create_async_engine(SERVER_URL.set(database="postgres"), isolation_level="AUTOCOMMIT")

@@ -10,6 +10,7 @@ import httpx
 
 from app.audit.sentences import Entry, sentence
 from app.cohorts.status import TZ, today
+from app.metrics.money import billing_month_of
 from tests.conftest import SignedIn, sql
 from tests.edu import C, make_cohort, make_course, make_room
 from tests.test_attendance import NEW, E, mark, past_cohort
@@ -143,10 +144,6 @@ async def _viewer_role() -> Any:
     return await make_role("Только просмотр", {"cohorts": "view", "attendance": "change"})
 
 
-def _months(a: date, b: date) -> int:
-    return (b.year * 12 + b.month) - (a.year * 12 + a.month) + 1
-
-
 async def test_backdating_shows_the_debt_change(admin: httpx.AsyncClient) -> None:
     start = today() - timedelta(days=70)
     cohort = await make_cohort(
@@ -161,7 +158,7 @@ async def test_backdating_shows_the_debt_change(admin: httpx.AsyncClient) -> Non
     row = await _join_now(admin, cohort)
     p = await admin.get(f"{E}/{row['id']}/enrolled-on", params={"enrolled_on": str(start)})
     assert p.status_code == 200, p.text
-    before, after = Decimal("500"), Decimal(500 * _months(start, today()))
+    before, after = Decimal("500"), Decimal(500 * billing_month_of(start, today()))
     assert p.json()["enrolled_on"] == str(start)
     assert {k: Decimal(v) for k, v in p.json()["debt"].items()} == {
         "before": before,

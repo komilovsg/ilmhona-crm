@@ -23,6 +23,7 @@ from app.metrics.money import (
     BILLED_PRICE,
     BILLED_SINCE,
     EXPELLED,
+    MONEY_ROW,
     MONTH_PAID,
     MONTH_PARTIAL,
     ZERO,
@@ -107,6 +108,7 @@ def _select(
             BILLED_PRICE,
             Cohort.start_date,
             Cohort.end_date,
+            Cohort.billing_months,
             Cohort.id,
             Cohort.code,
             Cohort.funding,
@@ -179,30 +181,30 @@ async def cohort_sheets(
 ) -> list[Sheet[Any]]:
     rows = (await db.execute(_select(p, branch_id, cohort_id, statuses))).all()
     check_cap(rows)
-    money = await enrollment_money_rows(db, [r[:6] for r in rows])
+    money = await enrollment_money_rows(db, [r[:MONEY_ROW] for r in rows])
     last = await latest_followups(db, [r[0] for r in rows])
     cohorts: dict[uuid.UUID, dict[str, Any]] = {}
     for r in rows:
-        eid, _, status, price, start, end, cid, code, funding, not_paying = r[:10]
+        eid, _, status, price, start, end, manual, cid, code, funding, not_paying = r[:11]
         c = cohorts.setdefault(
             cid,
             {
                 "id": cid,
                 "code": code,
-                "course": r[12],
-                "branch": r[13],
-                "instructor": r[14],
-                "months": cohort_months(start, end),
+                "course": r[13],
+                "branch": r[14],
+                "instructor": r[15],
+                "months": cohort_months(start, end, manual),
                 "rows": [],
             },
         )
         c["rows"].append(
             {
-                "name": r[10],
-                "phone": r[11],
+                "name": r[11],
+                "phone": r[12],
                 "status": status,
                 "pays": price > 0,
-                "donor_name": r[15],
+                "donor_name": r[16],
                 "not_paying": not_paying,
                 "cohort_funding": funding,
                 "followup": last.get(eid),

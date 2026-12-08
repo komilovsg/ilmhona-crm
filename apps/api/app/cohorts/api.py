@@ -12,7 +12,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
@@ -78,8 +78,10 @@ from app.leads.hygiene import ManualPhone
 from app.metrics import cohort_enrolled, cohort_fill, has_marks, over_capacity_of
 from app.metrics.donors import cohort_funding_counts
 from app.metrics.money import (
+    auto_months,
     billed,
     cohort_income,
+    cohort_months,
     cohort_payers,
     debt_summary,
     enrollment_money_rows,
@@ -115,6 +117,7 @@ OPEN_FROM, OPEN_TO = time(7, 0), time(22, 0)
 Day = Annotated[date, Field(ge=MIN_DATE, le=MAX_DATE)]
 Capacity = Annotated[int, Field(ge=1, le=100)]
 Price = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
+BillingMonths = Annotated[int, Field(ge=1, le=36, strict=True)]
 Funding = Literal["платный", "бесплатный", "донор", "смешанный"]
 DonorIds = Annotated[list[uuid.UUID], Field(max_length=20)]
 WEEKDAY_NAMES = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -162,6 +165,7 @@ class CohortCreate(Strict):
     end_time: time
     capacity: Capacity
     price_month: Price | None = None  # default: the course's price
+    billing_months: BillingMonths | None = None  # «месяцев к оплате»; empty: by the dates
     funding: Funding = "платный"
     donor_ids: DonorIds = Field(default_factory=list)
 
@@ -191,6 +195,7 @@ class CohortUpdate(Strict):
     end_time: time | None = None
     capacity: Capacity | None = None
     price_month: Price | None = None
+    billing_months: BillingMonths | None = None  # `null` clears it: counted by the dates again
     # sent together or alone: the funding with the cohort's donors (all of them, not a delta)
     funding: Funding | None = None
     donor_ids: DonorIds | None = None
@@ -285,6 +290,7 @@ def _snapshot(c: Cohort) -> dict[str, Any]:
         "end_time": _hm(c.end_time),
         "capacity": c.capacity,
         "price_month": str(c.price_month),
+        "billing_months": c.billing_months,
         "funding": c.funding,
         "status": c.status,
     }
@@ -320,6 +326,10 @@ def _out(
         "end_time": _hm(c.end_time),
         "capacity": c.capacity,
         "price_month": c.price_month,
+        # «месяцев к оплате»: set by hand (or null), by the dates, and the one that counts
+        "billing_months": c.billing_months,
+        "auto_months": auto_months(c.start_date, c.end_date),
+        "months": cohort_months(c.start_date, c.end_date, c.billing_months),
         "funding": c.funding,
         "donors": donors,
         # enrolled students who pay / are paid for by a donor / study free
@@ -610,6 +620,26 @@ async def list_instructors(
     return [{"id": i, "full_name": n, "branch_id": b} for i, n, b in rows.all()]
 
 
+class BillingDates(Strict):
+    start_date: Day
+    end_date: Day
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_date < self.start_date:
+            raise ValueError("end_date must be after start_date")
+        return self
+
+
+@router.get("/cohorts/billing-months")
+async def billing_months_by_dates(
+    p: View, dates: Annotated[BillingDates, Query()]
+) -> dict[str, int]:
+    """«Месяцев к оплате» as the dates give it: what the cohort form shows next to the empty
+    field before the cohort is saved."""
+    return {"months": auto_months(dates.start_date, dates.end_date)}
+
+
 @router.post("/cohorts", status_code=201)
 async def create_cohort(body: CohortCreate, p: Change, db: DB) -> dict[str, Any]:
     branch_id = branch_for_write(p, body.branch_id)
@@ -632,6 +662,7 @@ async def create_cohort(body: CohortCreate, p: Change, db: DB) -> dict[str, Any]
         end_time=body.end_time,
         capacity=body.capacity,
         price_month=course.default_price_month if body.price_month is None else body.price_month,
+        billing_months=body.billing_months,
         instructor_rate=await _default_rate(db, body.instructor_id),
         status=st.open_status(body.start_date, st.today()),
     )
@@ -699,6 +730,8 @@ async def update_cohort(
         cohort.end_time = _minute(body.end_time)
     if "price_month" in sent and body.price_month is not None:
         cohort.price_month = body.price_month
+    if "billing_months" in sent:
+        cohort.billing_months = body.billing_months
     funding_note: dict[str, Any] = {}
     donors_before = [d["name"] for d in (await cohort_donors(db, [cohort.id]))[cohort.id]]
     if sent & {"funding", "donor_ids"}:
@@ -1420,7 +1453,7 @@ async def set_enrollment_review(
 # take no marks (`enrolled_by`). The day can be moved back to when they really started (not
 # before the cohort start, not after today). Same rights as enrolling: an instructor in their own
 # cohort. Moving it later never drops marks: a mark before the new day refuses the change.
-# Back-dating adds the months since then to the debt (`expected_months`): the preview and the
+# Back-dating adds the months since then to the debt (`owed_month_numbers`): the preview and the
 # answer show it to who sees payments.
 
 
@@ -1445,7 +1478,8 @@ async def _debt_change(
     moved = local_dt(day, time(0, 0))
     after_since = max(moved, e.pays_from) if e.pays_from else moved
     rows = [
-        (e.id, s, e.status, price, cohort.start_date, cohort.end_date) for s in (since, after_since)
+        (e.id, s, e.status, price, cohort.start_date, cohort.end_date, cohort.billing_months)
+        for s in (since, after_since)
     ]
     before = (await enrollment_money_rows(db, rows[:1]))[e.id]["debt"]
     after = (await enrollment_money_rows(db, rows[1:]))[e.id]["debt"]

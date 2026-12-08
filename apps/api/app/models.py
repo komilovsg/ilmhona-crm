@@ -224,6 +224,8 @@ class Cohort(Versioned, Legacy, Base):
     end_time: Mapped[time] = mapped_column(Time)
     capacity: Mapped[int] = mapped_column(Integer)
     price_month: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # «месяцев к оплате» set by hand (1..36); empty = counted from the dates (`cohort_months`)
+    billing_months: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(Text, server_default=text("'набор'"))
     # what the instructor earns per month the cohort runs (default: the instructor's default_rate)
     instructor_rate: Mapped[Decimal] = mapped_column(Numeric(12, 2), server_default=text("0"))

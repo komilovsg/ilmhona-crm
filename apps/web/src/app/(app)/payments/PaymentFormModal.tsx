@@ -34,6 +34,8 @@ import {
   nextOpenMonth,
   paidCountLabel,
   paidText,
+  monthAllowed,
+  monthChoices,
   partialAmountOk,
   percentOf,
   statusText,
@@ -204,7 +206,8 @@ export function PaymentFormModal({
       : (amountChoice ?? "")
     : (amountChoice ?? (payment ? amountText(payment.amount) : ""));
   const dateOk = paidAt >= MIN_DATE && paidAt <= MAX_DATE;
-  const monthOk = month !== null && month >= 1 && (!option || month <= option.months);
+  // an edited payment may keep a month past the cohort's count («вне графика»)
+  const monthOk = option ? monthAllowed(month, option.months, payment?.month_no ?? null) : month !== null && month >= 1;
   const allPaid = creating && !!option && month === null;
   const heldBy = st && !st.full ? st.held_by : null;
   // a 100 % discount is a payment of 0
@@ -399,11 +402,10 @@ export function PaymentFormModal({
                   isRequired
                   className="col-span-2"
                   label="Месяц"
-                  options={Array.from({ length: option.months }, (_, i) => {
-                    const state = option.month_states?.find((s) => s.month_no === i + 1);
-
-                    return { key: String(i + 1), label: monthOptionLabel(i + 1, state) };
-                  })}
+                  options={monthChoices(option.months, payment?.month_no ?? null).map((m) => ({
+                    key: String(m),
+                    label: monthOptionLabel(m, option.month_states?.find((s) => s.month_no === m), option.months),
+                  }))}
                   value={month === null ? "" : String(month)}
                   onChange={(m) => {
                     if (m) chooseMonth(Number(m));
