@@ -100,7 +100,7 @@ const DEBTOR_ROWS = 5;
 function DebtorsWidget() {
   const debtors = useQuery({
     queryKey: ["dashboard", "debtors"],
-    queryFn: () => api<DebtorsPage>("/api/v1/payments/debtors", { params: { page_size: String(DEBTOR_ROWS) } }),
+    queryFn: () => api<DebtorsPage>("/api/v1/payments/debtors", { params: { state: "all", sort: "debt", page_size: String(DEBTOR_ROWS) } }),
   });
 
   if (debtors.isPending) return <Bone className="h-48 w-full rounded-2xl" />;
@@ -112,7 +112,7 @@ function DebtorsWidget() {
       <ul>
         {d.items.map((r) => (
           <li key={r.enrollment_id}>
-            <Link className="flex min-h-12 items-center justify-between gap-3 rounded-xl px-2 py-1.5 hover:bg-default-100" href="/payments?tab=debtors">
+            <Link className="flex min-h-12 items-center justify-between gap-3 rounded-xl px-2 py-1.5 hover:bg-default-100" href="/payments?tab=debtors&state=all">
               <span className="min-w-0">
                 <span className="block truncate text-sm font-medium">{r.student_name}</span>
                 <span className="block truncate text-xs text-default-500">{r.cohort_code}</span>
@@ -123,7 +123,7 @@ function DebtorsWidget() {
         ))}
       </ul>
       {d.total > DEBTOR_ROWS && (
-        <Link className="mt-1 block px-2 py-2 text-sm text-brand-text" href="/payments?tab=debtors">
+        <Link className="mt-1 block px-2 py-2 text-sm text-brand-text" href="/payments?tab=debtors&state=all">
           Все должники · {d.total}
         </Link>
       )}

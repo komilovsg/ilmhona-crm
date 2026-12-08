@@ -4,6 +4,7 @@ import asyncio
 import uuid
 from datetime import date
 from io import BytesIO
+from typing import Any
 
 import httpx
 import pytest
@@ -269,12 +270,81 @@ async def test_debtors_list_equals_the_debt_math_and_exports(admin: httpx.AsyncC
         1,
     )
     x = await admin.get(f"{P}/debtors/export")
-    ws = load_workbook(BytesIO(x.content)).active
-    assert ws is not None
+    book = load_workbook(BytesIO(x.content))
+    assert book.sheetnames == ["По потокам", "Должники"]
+    ws = book["Должники"]
     rows = [tuple(c.value for c in row) for row in ws.iter_rows()]
     assert rows[0][0] == "Студент" and rows[1][0] == "Должник" and rows[1][8] == 600
     audit = await sql("SELECT diff FROM audit_log WHERE action = 'export' AND entity = 'debtor'")
-    assert audit[0][0]["rows"] == 1
+    assert len(audit) == 1 and audit[0][0]["rows"] == 1  # the debtors only, not the summary sheet
+
+
+def _book(content: bytes) -> dict[str, list[tuple[Any, ...]]]:
+    wb = load_workbook(BytesIO(content))
+    return {ws.title: [tuple(c.value for c in row) for row in ws.iter_rows()] for ws in wb}
+
+
+async def _two_cohorts(admin: httpx.AsyncClient) -> tuple[dict[str, Any], dict[str, Any]]:
+    a = await running_cohort(admin, name="A", back=1, weeks=20, price=500)
+    b = await running_cohort(admin, name="B", back=1, weeks=20, price=300)
+    await enroll(admin, a, "Яров")
+    await enroll(admin, a, "Азизов")
+    await enroll(admin, b, "Бобоев")
+    return a, b
+
+
+async def test_debtors_export_by_cohort_sums_match_rows_and_list(
+    admin: httpx.AsyncClient,
+) -> None:
+    a, b = await _two_cohorts(admin)
+    listed = (await admin.get(f"{P}/debtors", params={"page_size": 100})).json()
+    sheets_ = _book((await admin.get(f"{P}/debtors/export")).content)
+    head, *groups, total = sheets_["По потокам"]
+    assert head == ("Поток", "Курс", "Филиал", "Инструктор", "Должников", "Долг")
+    assert [g[0] for g in groups] == sorted(c["code"] for c in (a, b))
+    debtors = sheets_["Должники"][1:]
+    # debtor rows: by cohort code, then debt desc, then name
+    keys = [(r[2], -r[8], r[0]) for r in debtors]
+    assert keys == sorted(keys)
+    for g in groups:
+        mine = [r for r in debtors if r[2] == g[0]]
+        assert g[4] == len(mine) and g[5] == pytest.approx(sum(r[8] for r in mine))
+    assert total[0] == "Итого"
+    assert total[4] == listed["total"] == len(debtors)
+    assert total[5] == pytest.approx(float(listed["total_debt"]))
+    assert total[5] == pytest.approx(sum(g[5] for g in groups))
+    assert sorted(g[4] for g in groups) == [1, 2]
+    audit = await sql("SELECT diff FROM audit_log WHERE action = 'export' AND entity = 'debtor'")
+    assert len(audit) == 1
+
+
+async def test_debtors_cohort_filter_on_list_and_export(admin: httpx.AsyncClient) -> None:
+    _, b = await _two_cohorts(admin)
+    only = (await admin.get(f"{P}/debtors", params={"cohort_id": b["id"]})).json()
+    assert [i["student_name"] for i in only["items"]] == ["Бобоев"]
+    x = _book((await admin.get(f"{P}/debtors/export", params={"cohort_id": b["id"]})).content)
+    assert [r[0] for r in x["По потокам"][1:]] == [b["code"], "Итого"]
+    assert [r[0] for r in x["Должники"][1:]] == ["Бобоев"]
+    assert x["По потокам"][-1][5] == pytest.approx(float(only["total_debt"]))
+
+
+async def test_debtors_cohort_scope_for_manager(
+    login_as: SignedIn, admin: httpx.AsyncClient
+) -> None:
+    dushanbe = await running_cohort(admin, name="D", back=1, weeks=20)
+    istar = await running_cohort(admin, name="I", back=1, weeks=20, branch="Истаравшан")
+    await enroll(admin, dushanbe, "Душанбинец")
+    await enroll(admin, istar, "Истаравшанец", branch="Истаравшан")
+    anna = await login_as("anna", await manager_role(), branch="Душанбе")
+    opts = (await anna.get(f"{P}/debtors/cohort-options")).json()
+    assert [o["id"] for o in opts] == [dushanbe["id"]]
+    assert len((await admin.get(f"{P}/debtors/cohort-options")).json()) == 2
+    x = _book((await anna.get(f"{P}/debtors/export")).content)
+    assert [r[0] for r in x["По потокам"][1:]] == [dushanbe["code"], "Итого"]
+    assert [r[0] for r in x["Должники"][1:]] == ["Душанбинец"]
+    # somebody else's cohort filter shows nothing
+    other = await anna.get(f"{P}/debtors/export", params={"cohort_id": istar["id"]})
+    assert _book(other.content)["Должники"][1:] == []
 
 
 async def test_payments_list_filters_totals_and_export_match(admin: httpx.AsyncClient) -> None:

@@ -43,7 +43,7 @@ export type BranchMonths = { months: string[]; series: { branch_id: string; name
 
 export type Tile =
   | { key: "callbacks"; count: number; overdue: number }
-  | { key: "debtors"; count: number; sum: string }
+  | { key: "debtors"; count: number; sum: string; active_count: number; active_sum: string }
   | { key: "pending"; count: number; sum: string }
   | { key: "new_leads"; count: number }
   | { key: "overdue_cohorts"; count: number }

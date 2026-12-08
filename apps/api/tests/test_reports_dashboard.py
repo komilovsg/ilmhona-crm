@@ -237,7 +237,7 @@ async def test_dashboard_debt_equals_the_debtors_total(
     admin: httpx.AsyncClient, browser: Callable[[], httpx.AsyncClient]
 ) -> None:
     await world(admin, browser)
-    debtors = (await admin.get(f"{P}/debtors")).json()
+    debtors = (await admin.get(f"{P}/debtors", params={"state": "all"})).json()
     overview = (await admin.get(f"{D}/overview")).json()
     assert Decimal(debtors["total_debt"]) > 0
     assert overview["debt"] == debtors["total_debt"]

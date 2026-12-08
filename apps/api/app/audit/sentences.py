@@ -34,7 +34,7 @@ SECTION_ENTITIES: dict[str, tuple[str, ...]] = {
     ),
     "rooms": ("room", "course"),
     "users": ("app_user", "role"),
-    "payments": ("payment",),
+    "payments": ("payment", "debt_followup"),
     "instructors": ("instructor_payout",),
     "leads": ("lead",),
     "marketing": ("campaign",),
@@ -578,6 +578,11 @@ def sentence(
         ]
         tail = f" — {', '.join(counts)}" if counts else ""
         return f"{who}: выполнен перенос из старой системы{tail}"
+    if a == "debt.followup":
+        result = _pair(e.diff.get("result"))[1] or NONE
+        until = _pair(e.diff.get("promised_date"))[1]
+        tail = f" до {_ddmm(until)}" if until else ""
+        return f"{who}: отметил звонок должнику {lab}: {result}{tail}"
     if a == "enrollment.create":
         student, cohort = _pair(e.diff.get("student"))[1], _pair(e.diff.get("cohort"))[1]
         over = _pair(e.diff.get("over_capacity"))[1]
