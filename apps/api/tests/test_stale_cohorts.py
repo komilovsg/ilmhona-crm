@@ -431,7 +431,7 @@ async def test_finish_keeps_debts_and_frees_the_room(admin: httpx.AsyncClient) -
     cohort = await running_cohort(admin, name="DEBT", back=2, price=500)
     for name in ("Должник Один", "Должник Два"):
         await enroll(admin, cohort, name)
-    before = (await admin.get(DEBTORS, params={"cohort_id": cohort["id"]})).json()
+    before = (await admin.get(DEBTORS, params={"cohort_id": cohort["id"], "state": "all"})).json()
     assert before["total"] == 2 and float(before["total_debt"]) > 0
     week = {"date_from": (today() + timedelta(days=1)).isoformat()}
     board = (
@@ -451,7 +451,7 @@ async def test_finish_keeps_debts_and_frees_the_room(admin: httpx.AsyncClient) -
     )
     assert r.status_code == 200 and r.json()["status"] == "завершён"
 
-    after = (await admin.get(DEBTORS, params={"cohort_id": cohort["id"]})).json()
+    after = (await admin.get(DEBTORS, params={"cohort_id": cohort["id"], "state": "all"})).json()
     assert after["total"] == before["total"] and after["total_debt"] == before["total_debt"]
     pairs = lambda r: sorted((i["student_name"], i["debt"]) for i in r["items"])  # noqa: E731
     assert pairs(after) == pairs(before)

@@ -445,6 +445,21 @@ class PaymentHold(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class DebtFollowup(Base):
+    """One contact with a debtor (call, message): what came of it and, for a promise, until when."""
+
+    __tablename__ = "debt_followup"
+    id: Mapped[UUID] = mapped_column(PG_UUID, primary_key=True, server_default=UUID_PK)
+    enrollment_id: Mapped[UUID] = mapped_column(
+        PG_UUID, ForeignKey("enrollment.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[UUID] = mapped_column(PG_UUID, ForeignKey("app_user.id"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=NOW)
+    result: Mapped[str] = mapped_column(Text)
+    promised_date: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
 class InstructorPayout(Versioned, Legacy, Base):
     """What was actually paid to an instructor for a cohort's month (#9): profit is computed from
     these rows, never from the schedule."""

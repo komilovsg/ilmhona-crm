@@ -61,9 +61,37 @@ export type DebtorRow = {
   month_states: MonthState[];
   /** Started months not covered yet and what is left of each. */
   due_months: DueMonth[];
+  instructor_name: string | null;
+  /** The newest contact with this debtor, if any. */
+  followup: Followup | null;
+  work_state: WorkState;
 };
 
-export type DebtorsPage = Paged<DebtorRow> & { total_debt: Money };
+export type FollowupResult = "дозвонился" | "не ответил" | "обещал оплатить" | "отказался" | "другое";
+
+export type Followup = {
+  id: string;
+  at: string;
+  user_name: string | null;
+  result: FollowupResult;
+  promised_date: string | null;
+  note: string | null;
+};
+
+/** none = never contacted; other = contacted, nothing pending. */
+export type WorkState = "none" | "promised" | "unreachable" | "overdue" | "other";
+
+export type DebtorGroup = {
+  cohort_id: string;
+  cohort_code: string;
+  course_name: string;
+  branch_name: string;
+  instructor_name: string | null;
+  debtors: number;
+  debt: Money;
+};
+
+export type DebtorsPage = Paged<DebtorRow> & { total_debt: Money; groups: DebtorGroup[] };
 
 /** What the payment form picks from: a live enrollment with its price, months and what is paid. */
 export type EnrollmentOption = {

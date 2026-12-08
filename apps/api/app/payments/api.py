@@ -30,6 +30,7 @@ from sqlalchemy.orm import aliased
 from app.audit.log import diff_of, record
 from app.audit.sentences import money_text
 from app.auth.deps import Principal, require, require_csrf_header
+from app.cohorts.status import ACTIVE, CANCELLED, DONE, RECRUITING, today
 from app.core import clock
 from app.core.db import DB
 from app.core.errors import FORBIDDEN, NOT_FOUND, DomainError
@@ -64,6 +65,7 @@ from app.models import (
     Branch,
     Cohort,
     Course,
+    DebtFollowup,
     Enrollment,
     Payment,
     PaymentHold,
@@ -79,6 +81,13 @@ from app.payments.errors import (
     PAYMENT_AMOUNT_ZERO,
     PAYMENT_CONFIRMED,
     PAYMENT_MONTH_INVALID,
+)
+from app.payments.followup import (
+    WORK_STATES,
+    FollowupIn,
+    followup_out,
+    latest_followups,
+    work_state,
 )
 from app.permissions import allows
 
@@ -379,10 +388,20 @@ def can_view_payments(p: Principal) -> bool:
 # ---- debtors and per-cohort sums ---------------------------------------------------------
 
 
+CohortState = Literal["active", "done", "all"]
+CohortStates = {"active": (RECRUITING, ACTIVE), "done": (DONE, CANCELLED)}
+
+
 def _debtor_select(
-    p: Principal, q: str | None, branch_id: uuid.UUID | None, cohort_id: uuid.UUID | None
+    p: Principal,
+    q: str | None,
+    branch_id: uuid.UUID | None,
+    cohort_id: uuid.UUID | None,
+    state: CohortState,
 ) -> Any:
     where = [*cohort_filters(p), *debtor_where()]
+    if state != "all":
+        where.append(Cohort.status.in_(CohortStates[state]))
     if branch_id:
         where.append(Cohort.branch_id == branch_id)
     if cohort_id:
@@ -423,8 +442,10 @@ async def _debtors(
     q: str | None,
     branch_id: uuid.UUID | None,
     cohort_id: uuid.UUID | None,
+    state: CohortState = "active",
+    work: str = "all",
 ) -> list[dict[str, Any]]:
-    rows = (await db.execute(_debtor_select(p, q, branch_id, cohort_id))).all()
+    rows = (await db.execute(_debtor_select(p, q, branch_id, cohort_id, state))).all()
     money = await enrollment_money_rows(db, [r[:6] for r in rows])
     out = [
         {
@@ -444,7 +465,25 @@ async def _debtors(
         for eid, _, _, price, start, end, cid, code, sid, name, phone, course, branch, tutor in rows
         if money[eid]["debt"] > 0
     ]
-    out.sort(key=lambda r: (-r["debt"], r["student_name"], str(r["enrollment_id"])))
+    last = await latest_followups(db, [r["enrollment_id"] for r in out])
+    on = today()
+    for r in out:
+        r["followup"] = last.get(r["enrollment_id"])
+        r["work_state"] = work_state(r["followup"], on)
+    if work != "all":
+        out = [r for r in out if r["work_state"] == work]
+    # biggest group first (the manager walks the worst cohorts first), then the debt
+    total = {g["cohort_id"]: g["debt"] for g in _groups(out)}
+    out.sort(
+        key=lambda r: (
+            -total[r["cohort_id"]],
+            r["cohort_code"],
+            str(r["cohort_id"]),
+            -r["debt"],
+            r["student_name"],
+            str(r["enrollment_id"]),
+        )
+    )
     return out
 
 
@@ -475,13 +514,16 @@ async def list_debtors(
     q: str | None = None,
     branch_id: uuid.UUID | None = None,
     cohort_id: uuid.UUID | None = None,
+    state: CohortState = "active",
+    work: Annotated[str, Query(pattern="^(" + "|".join(WORK_STATES) + ")$")] = "all",
     page: Page = 1,
     page_size: PageSize = 25,
 ) -> dict[str, Any]:
-    rows = await _debtors(db, p, q, branch_id, cohort_id)
+    rows = await _debtors(db, p, q, branch_id, cohort_id, state, work)
     start = (page - 1) * page_size
     return {
         "items": rows[start : start + page_size],
+        "groups": _groups(rows),
         "total": len(rows),
         "total_debt": sum((r["debt"] for r in rows), Decimal("0.00")),
         "page": page,
@@ -504,43 +546,55 @@ DEBTOR_COLUMNS: list[Col[dict[str, Any]]] = [
         "Осталось по месяцам",
         lambda r: ", ".join(f"{d['month_no']}: {tjs(d['remaining'])}" for d in r["due_months"]),
     ),
+    Col("Последний контакт", lambda r: (r["followup"] or {}).get("at"), "datetime"),
+    Col("Результат", lambda r: (r["followup"] or {}).get("result")),
+    Col("Обещал до", lambda r: (r["followup"] or {}).get("promised_date"), "date"),
+    Col("Заметка", lambda r: (r["followup"] or {}).get("note")),
 ]
 
 
 COHORT_COLUMNS: list[Col[dict[str, Any]]] = [
-    Col("Поток", lambda r: r["cohort"]),
-    Col("Курс", lambda r: r["course"]),
-    Col("Филиал", lambda r: r["branch"]),
-    Col("Инструктор", lambda r: r["instructor"]),
+    Col("Поток", lambda r: r["cohort_code"]),
+    Col("Курс", lambda r: r["course_name"]),
+    Col("Филиал", lambda r: r["branch_name"]),
+    Col("Инструктор", lambda r: r["instructor_name"]),
     Col("Должников", lambda r: r["debtors"], "int"),
     Col("Долг", lambda r: r["debt"], "money"),
 ]
 
 
-def _by_cohort(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per cohort with debtors (sorted by code) and a closing «Итого»; sums of the same
-    per-student debt the list shows."""
+def _groups(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One entry per cohort with debtors, biggest debt first: sums of the same per-student debt
+    the rows show."""
     groups: dict[uuid.UUID, dict[str, Any]] = {}
     for r in rows:
         g = groups.setdefault(
             r["cohort_id"],
             {
-                "cohort": r["cohort_code"],
-                "course": r["course_name"],
-                "branch": r["branch_name"],
-                "instructor": r["instructor_name"],
+                "cohort_id": r["cohort_id"],
+                "cohort_code": r["cohort_code"],
+                "course_name": r["course_name"],
+                "branch_name": r["branch_name"],
+                "instructor_name": r["instructor_name"],
                 "debtors": 0,
                 "debt": ZERO,
             },
         )
         g["debtors"] += 1
         g["debt"] += r["debt"]
-    out = sorted(groups.values(), key=lambda g: g["cohort"])
+    return sorted(
+        groups.values(), key=lambda g: (-g["debt"], g["cohort_code"], str(g["cohort_id"]))
+    )
+
+
+def _by_cohort(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The «По потокам» sheet: the groups by cohort code and a closing «Итого»."""
+    out = sorted(_groups(rows), key=lambda g: g["cohort_code"])
     total = {
-        "cohort": "Итого",
-        "course": None,
-        "branch": None,
-        "instructor": None,
+        "cohort_code": "Итого",
+        "course_name": None,
+        "branch_name": None,
+        "instructor_name": None,
         "debtors": sum(g["debtors"] for g in out),
         "debt": sum((g["debt"] for g in out), ZERO),
     }
@@ -554,8 +608,10 @@ async def export_debtors(
     q: str | None = None,
     branch_id: uuid.UUID | None = None,
     cohort_id: uuid.UUID | None = None,
+    state: CohortState = "active",
+    work: Annotated[str, Query(pattern="^(" + "|".join(WORK_STATES) + ")$")] = "all",
 ) -> Response:
-    rows = await _debtors(db, p, q, branch_id, cohort_id)
+    rows = await _debtors(db, p, q, branch_id, cohort_id, state, work)
     check_cap(rows)
     rows.sort(
         key=lambda r: (r["cohort_code"], -r["debt"], r["student_name"], str(r["enrollment_id"]))
@@ -569,8 +625,60 @@ async def export_debtors(
             Sheet("По потокам", COHORT_COLUMNS, _by_cohort(rows)),
             Sheet("Должники", DEBTOR_COLUMNS, rows),
         ],
-        filters={"q": q, "branch_id": branch_id, "cohort": cohort_id},
+        filters={
+            "q": q,
+            "branch_id": branch_id,
+            "cohort": cohort_id,
+            "state": state,
+            "work": None if work == "all" else work,
+        },
     )
+
+
+@router.post("/debtors/{enrollment_id}/followups", status_code=201)
+async def add_followup(
+    enrollment_id: uuid.UUID, body: FollowupIn, p: Change, db: DB
+) -> dict[str, Any]:
+    enrollment, cohort = await _enrollment(db, p, enrollment_id)
+    row = DebtFollowup(
+        enrollment_id=enrollment.id,
+        user_id=p.id,
+        result=body.result,
+        promised_date=body.promised_date,
+        note=body.note or None,
+    )
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    student = (
+        await db.execute(select(Student.full_name).where(Student.id == enrollment.student_id))
+    ).scalar_one()
+    await record(
+        db,
+        p.id,
+        "debt.followup",
+        "debt_followup",
+        row.id,
+        {"result": row.result, "promised_date": row.promised_date, "note": row.note},
+        branch_id=cohort.branch_id,
+        label=f"{student} ({cohort.code})",
+    )
+    return followup_out(row, p.user.full_name)
+
+
+@router.get("/debtors/{enrollment_id}/followups")
+async def list_followups(enrollment_id: uuid.UUID, p: View, db: DB) -> list[dict[str, Any]]:
+    await _enrollment(db, p, enrollment_id)
+    rows = (
+        await db.execute(
+            select(DebtFollowup, AppUser.full_name)
+            .join(AppUser, AppUser.id == DebtFollowup.user_id)
+            .where(DebtFollowup.enrollment_id == enrollment_id)
+            .order_by(DebtFollowup.at.desc(), DebtFollowup.id.desc())
+            .limit(100)
+        )
+    ).all()
+    return [followup_out(f, name) for f, name in rows]
 
 
 @router.get("/by-cohort/{cohort_id}")

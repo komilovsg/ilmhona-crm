@@ -64,7 +64,11 @@ LINK_SECTION = {
 
 
 # money in the log: whole entities and single diff fields, each behind its section's view
-MONEY_ENTITIES = {"payment": "payments", "instructor_payout": "instructors"}
+MONEY_ENTITIES = {
+    "payment": "payments",
+    "debt_followup": "payments",
+    "instructor_payout": "instructors",
+}
 MONEY_FIELDS = {
     "instructor_rate": "instructors",
     "default_rate": "instructors",

@@ -18,19 +18,19 @@ import { Icon } from "@/components/Icon";
 import { MonthStates } from "@/components/MonthStates";
 import { LoadingButton } from "@/components/LoadingButton";
 import { PageHeader } from "@/components/PageHeader";
-import { NoPrefix, NoTd, NoTh } from "@/components/RowNo";
 import { Pager } from "@/components/Pager";
 import { EmptyState, QueryState } from "@/components/QueryState";
 import { RowMenu } from "@/components/RowMenu";
 import { Segmented } from "@/components/Segmented";
 import { SelectField } from "@/components/SelectField";
-import { ListSkeleton } from "@/components/Skeletons";
+import { Bone, ListSkeleton } from "@/components/Skeletons";
 import { StatCards, StatCardsSkeleton } from "@/components/StatCards";
 import { useCanPay, useRefreshMoney, useSeesPayments } from "@/hooks/money";
 import { useBranches, useMe } from "@/hooks/queries";
 import { api } from "@/lib/api";
 import { useBrowserValue } from "@/lib/client-store";
 import { useUrlState } from "@/hooks/url-state";
+import { blocks, COHORT_STATES, debtorParams, debtorsSummary, firstUnpaidMonth, followupChip, groupTitle, WORK_FILTERS } from "@/lib/debtors";
 import { formatPrice, fullDate, todayIso } from "@/lib/education";
 import { telHref } from "@/lib/format";
 import { cohortChoices, methodLabel, monthOf, monthOptions, PAYMENT_METHODS, PAYMENT_STATUSES, paymentTone } from "@/lib/money";
@@ -42,14 +42,27 @@ import { notify, notifyError } from "@/lib/toast";
 import { useOverlayMotion } from "@/lib/motion";
 import { lazyModal } from "@/lib/lazy-modal";
 
+const FollowupModal = lazyModal(() => import("./FollowupModal").then((m) => m.FollowupModal));
 const PaymentFormModal = lazyModal(() => import("./PaymentFormModal").then((m) => m.PaymentFormModal));
 
 const PAGE_SIZE = 25;
+// the debtors are grouped by cohort: a bigger page keeps a group in one piece
+const DEBTOR_PAGE_SIZE = 100;
 type Tab = "payments" | "debtors";
-type Filters = { q: string; status: string | null; method: string | null; month: string | null; branch: string | null; cohort: string | null };
-const NO_FILTERS: Filters = { q: "", status: null, method: null, month: null, branch: null, cohort: null };
-// the debtors «Поток» filter lives in the address (like the other list filters)
-const COHORT_URL: { cohort: string | null } = { cohort: null };
+type Filters = {
+  q: string;
+  status: string | null;
+  method: string | null;
+  month: string | null;
+  branch: string | null;
+  cohort: string | null;
+  /** debtors: which cohorts (active by default) and what the manager did about the debt */
+  state: string;
+  work: string;
+};
+const NO_FILTERS: Filters = { q: "", status: null, method: null, month: null, branch: null, cohort: null, state: "active", work: "all" };
+// the debtors filters live in the address (like the other list filters)
+const DEBTOR_URL: { cohort: string | null; state: string; work: string } = { cohort: null, state: "active", work: "all" };
 
 function FilterFields({ filters, set, debtors }: { filters: Filters; set: (f: Filters) => void; debtors: boolean }) {
   const { data: me } = useMe();
@@ -101,6 +114,25 @@ function FilterFields({ filters, set, debtors }: { filters: Filters; set: (f: Fi
           options={branches.map((b) => ({ key: b.id, label: b.name }))}
           value={filters.branch}
           onChange={(branch) => set({ ...filters, branch, cohort: null })}
+        />
+      )}
+      {debtors && (
+        <SelectField filter
+          className="md:w-44"
+          label="Потоки"
+          options={COHORT_STATES.map((s) => ({ key: s.key, label: s.label }))}
+          value={filters.state}
+          onChange={(state) => set({ ...filters, state: state ?? "active" })}
+        />
+      )}
+      {debtors && (
+        <SelectField filter
+          allLabel="Все"
+          className="md:w-52"
+          label="Статус работы"
+          options={WORK_FILTERS.map((s) => ({ key: s.key, label: s.label }))}
+          value={filters.work === "all" ? null : filters.work}
+          onChange={(work) => set({ ...filters, work: work ?? "all" })}
         />
       )}
       {debtors && (
@@ -266,92 +298,143 @@ function DebtLines({ due }: { due: DueMonth[] }) {
   );
 }
 
-function DebtorsList({ rows, offset, canPay, onPay }: { rows: DebtorRow[]; offset: number; canPay: boolean; onPay: (d: DebtorRow) => void }) {
-  const payButton = (d: DebtorRow) =>
-    canPay && (
-      <Button color="primary" size="sm" startContent={<Icon name="payments" size={16} />} variant="flat" onPress={() => onPay(d)}>
-        Оплата
-      </Button>
-    );
+function RowChip({ d }: { d: DebtorRow }) {
+  const chip = followupChip(d.followup, d.work_state);
+
+  if (!chip) return null;
 
   return (
-    <>
-      <div className="hidden overflow-x-auto rounded-2xl bg-content1 md:block">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-divider text-xs text-default-500">
-            <tr>
-              <NoTh />
-              <th className="px-4 py-3 font-medium">Студент</th>
-              <th className="px-4 py-3 font-medium">Поток</th>
-              <th className="px-4 py-3 font-medium">Месяцы</th>
-              <th className="px-4 py-3 font-medium">Должен был</th>
-              <th className="px-4 py-3 font-medium">Оплачено</th>
-              <th className="px-4 py-3 font-medium">Долг</th>
-              <th className="px-4 py-3 text-right font-medium" />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((d, i) => (
-              <tr key={d.enrollment_id} className="border-b border-divider last:border-0 hover:bg-default-50">
-                <NoTd n={offset + i + 1} />
-                <td className="px-4 py-3 font-medium">
-                  <Link className="hover:text-brand-text" href={`/students/${d.student_id}`}>
-                    {d.student_name}
-                  </Link>
-                  <div className="text-xs font-normal">
-                    <Phone value={d.phone} />
-                  </div>
-                </td>
-                <td className="px-4 py-3">
-                  <Link className="text-brand-text" href={`/cohorts/${d.cohort_id}`}>
-                    {d.cohort_code}
-                  </Link>
-                  <div className="text-xs text-default-500">{d.course_name}</div>
-                </td>
-                <td className="px-4 py-3">
-                  <MonthStates states={d.month_states ?? []} />
-                  <DebtLines due={d.due_months ?? []} />
-                </td>
-                <td className="whitespace-nowrap px-4 py-3">{formatPrice(d.expected)}</td>
-                <td className="whitespace-nowrap px-4 py-3">{formatPrice(d.paid)}</td>
-                <td className="whitespace-nowrap px-4 py-3 font-semibold text-danger">{formatPrice(d.debt)}</td>
-                <td className="px-3 py-2">
-                  <div className="flex items-center justify-end gap-2">
-                    <ContactButtons compact phone={d.phone} />
-                    {payButton(d)}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <ul data-rows className="space-y-3 md:hidden">
-        {rows.map((d, i) => (
-          <li key={d.enrollment_id} className="rounded-2xl bg-content1 p-4">
-            <div className="flex items-start justify-between gap-2">
-              <Link className="min-w-0 truncate font-medium" href={`/students/${d.student_id}`}>
-                <NoPrefix n={offset + i + 1} />
-                {d.student_name}
+    <Chip color={chip.tone} size="sm" title={d.followup?.note ?? undefined} variant="flat">
+      {chip.text}
+    </Chip>
+  );
+}
+
+type DebtorActions = { canPay: boolean; onPay: (d: DebtorRow) => void; onFollowup: (d: DebtorRow) => void };
+
+function DebtorButtons({ d, a, compact }: { d: DebtorRow; a: DebtorActions; compact?: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <ContactButtons compact={compact} phone={d.phone} />
+      {a.canPay && (
+        <Button size="sm" startContent={<Icon name="check" size={16} />} variant="flat" onPress={() => a.onFollowup(d)}>
+          Отметить звонок
+        </Button>
+      )}
+      {a.canPay && (
+        <Button color="primary" size="sm" startContent={<Icon name="payments" size={16} />} variant="flat" onPress={() => a.onPay(d)}>
+          Внести оплату
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function DebtorsList({ page, a }: { page: DebtorsPage; a: DebtorActions }) {
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const toggle = (id: string) =>
+    setClosed((cur) => {
+      const next = new Set(cur);
+
+      if (!next.delete(id)) next.add(id);
+
+      return next;
+    });
+
+  return (
+    <div className="space-y-4">
+      {blocks(page.items, page.groups).map(({ group, rows }) => {
+        const open = !closed.has(group.cohort_id);
+
+        return (
+          <section key={group.cohort_id} className="overflow-hidden rounded-2xl bg-content1">
+            <div className="flex items-center justify-between gap-2 border-b border-divider px-2 py-1">
+              <button
+                aria-expanded={open}
+                className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left text-sm font-medium hover:bg-default-100"
+                type="button"
+                onClick={() => toggle(group.cohort_id)}
+              >
+                <Icon className={clsx("shrink-0 transition-transform", !open && "-rotate-90")} name="chevron-down" size={18} />
+                <span className="min-w-0">{groupTitle(group)}</span>
+              </button>
+              <Link className="shrink-0 px-2 text-xs text-brand-text" href={`/cohorts/${group.cohort_id}`}>
+                Поток
               </Link>
-              <span className="shrink-0 font-semibold text-danger">{formatPrice(d.debt)}</span>
             </div>
-            <div className="mt-1 text-sm text-default-500">
-              {d.cohort_code}
-            </div>
-            <MonthStates className="mt-1" states={d.month_states ?? []} />
-            <DebtLines due={d.due_months ?? []} />
-            <div className="mt-1 text-sm">
-              <Phone value={d.phone} />
-            </div>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <ContactButtons phone={d.phone} />
-              <div className="ml-auto">{payButton(d)}</div>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </>
+            {open && (
+              <>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-divider text-xs text-default-500">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">Студент</th>
+                        <th className="px-4 py-3 font-medium">Месяцы</th>
+                        <th className="px-4 py-3 font-medium">Должен был</th>
+                        <th className="px-4 py-3 font-medium">Оплачено</th>
+                        <th className="px-4 py-3 font-medium">Долг</th>
+                        <th className="px-4 py-3 font-medium">Работа</th>
+                        <th className="px-4 py-3 text-right font-medium" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((d) => (
+                        <tr key={d.enrollment_id} className="border-b border-divider last:border-0 hover:bg-default-50">
+                          <td className="px-4 py-3 font-medium">
+                            <Link className="hover:text-brand-text" href={`/students/${d.student_id}`}>
+                              {d.student_name}
+                            </Link>
+                            <div className="text-xs font-normal">
+                              <Phone value={d.phone} />
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <MonthStates states={d.month_states ?? []} />
+                            <DebtLines due={d.due_months ?? []} />
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3">{formatPrice(d.expected)}</td>
+                          <td className="whitespace-nowrap px-4 py-3">{formatPrice(d.paid)}</td>
+                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-danger">{formatPrice(d.debt)}</td>
+                          <td className="px-4 py-3">
+                            <RowChip d={d} />
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex justify-end">
+                              <DebtorButtons a={a} compact d={d} />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <ul data-rows className="divide-y divide-divider md:hidden">
+                  {rows.map((d) => (
+                    <li key={d.enrollment_id} className="p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <Link className="min-w-0 truncate font-medium" href={`/students/${d.student_id}`}>
+                          {d.student_name}
+                        </Link>
+                        <span className="shrink-0 font-semibold text-danger">{formatPrice(d.debt)}</span>
+                      </div>
+                      <MonthStates className="mt-1" states={d.month_states ?? []} />
+                      <DebtLines due={d.due_months ?? []} />
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                        <Phone value={d.phone} />
+                        <RowChip d={d} />
+                      </div>
+                      <div className="mt-3">
+                        <DebtorButtons a={a} d={d} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -367,14 +450,15 @@ export default function PaymentsPage() {
   // the dashboard links here with ?status=ожидает; a pick on the page wins
   const urlStatus = useBrowserValue<string | null>(() => new URLSearchParams(window.location.search).get("status"), null, "ilm-payments-status");
   const [pickedFilters, setFilters] = useState<Filters | null>(null);
-  const [{ cohort }, setUrl] = useUrlState(COHORT_URL);
+  const [{ cohort, state, work }, setUrl] = useUrlState(DEBTOR_URL);
   const filters = useMemo<Filters>(
-    () => ({ ...(pickedFilters ?? { ...NO_FILTERS, status: PAYMENT_STATUSES.find((s) => s === urlStatus) ?? null }), cohort }),
-    [pickedFilters, urlStatus, cohort],
+    () => ({ ...(pickedFilters ?? { ...NO_FILTERS, status: PAYMENT_STATUSES.find((s) => s === urlStatus) ?? null }), cohort, state, work }),
+    [pickedFilters, urlStatus, cohort, state, work],
   );
   const [page, setPage] = useState(1);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [form, setForm] = useState<{ payment: PaymentRow | null; enrollmentId: string | null } | null>(null);
+  const [form, setForm] = useState<{ payment: PaymentRow | null; enrollmentId: string | null; month?: number | null } | null>(null);
+  const [following, setFollowing] = useState<DebtorRow | null>(null);
   const [removing, setRemoving] = useState<PaymentRow | null>(null);
   const debtors = tab === "debtors";
 
@@ -396,16 +480,10 @@ export default function PaymentsPage() {
     enabled: sees && !debtors,
   });
   const owed = useQuery({
-    queryKey: ["debtors", filters.q, filters.branch, filters.cohort, page],
+    queryKey: ["debtors", filters.q, filters.branch, filters.cohort, filters.state, filters.work, page],
     queryFn: () =>
       api<DebtorsPage>("/api/v1/payments/debtors", {
-        params: {
-          q: filters.q.trim() || undefined,
-          branch_id: filters.branch ?? undefined,
-          cohort_id: filters.cohort ?? undefined,
-          page: String(page),
-          page_size: String(PAGE_SIZE),
-        },
+        params: { ...debtorParams(filters), page: String(page), page_size: String(DEBTOR_PAGE_SIZE) },
       }),
     placeholderData: keepPreviousData,
     enabled: sees && debtors,
@@ -443,7 +521,7 @@ export default function PaymentsPage() {
 
   const set = (next: Filters) => {
     setFilters(next);
-    setUrl({ cohort: next.cohort });
+    setUrl({ cohort: next.cohort, state: next.state, work: next.work });
     setPage(1);
   };
   const actions: Actions = {
@@ -454,7 +532,7 @@ export default function PaymentsPage() {
     remove: setRemoving,
   };
   const activeFilters = debtors
-    ? [filters.branch, filters.cohort].filter(Boolean).length
+    ? [filters.branch, filters.cohort, filters.state !== "active", filters.work !== "all"].filter(Boolean).length
     : [filters.status, filters.method, filters.month, filters.branch].filter(Boolean).length;
   const filtered = activeFilters > 0 || !!filters.q.trim();
   const summary = list.data?.summary;
@@ -470,7 +548,7 @@ export default function PaymentsPage() {
         actions={
           <>
             <ExportButton
-              params={debtors ? { q: filters.q.trim(), branch_id: filters.branch, cohort_id: filters.cohort } : {
+              params={debtors ? debtorParams(filters) : {
                 q: filters.q.trim(),
                 status: filters.status,
                 method: filters.method,
@@ -487,14 +565,11 @@ export default function PaymentsPage() {
 
       {debtors ? (
         owed.data ? (
-          <StatCards
-            stats={[
-              { label: "Должников", value: String(owed.data.total) },
-              { label: "Общий долг", value: formatPrice(owed.data.total_debt), tone: Number(owed.data.total_debt) > 0 ? "danger" : "default" },
-            ]}
-          />
+          <p className="mb-4 rounded-2xl bg-content1 px-4 py-3 text-sm font-semibold" data-summary>
+            {debtorsSummary(owed.data.total, owed.data.total_debt, owed.data.groups.length)}
+          </p>
         ) : (
-          <StatCardsSkeleton count={2} />
+          <Bone className="mb-4 h-11 w-full rounded-2xl md:w-96" />
         )
       ) : summary ? (
         <StatCards
@@ -559,8 +634,15 @@ export default function PaymentsPage() {
         >
           {(d) => (
             <>
-              <DebtorsList canPay={canPay} offset={(page - 1) * PAGE_SIZE} rows={d.items} onPay={(x) => setForm({ payment: null, enrollmentId: x.enrollment_id })} />
-              <Pager page={page} pageSize={PAGE_SIZE} total={d.total} onChange={setPage} />
+              <DebtorsList
+                a={{
+                  canPay,
+                  onPay: (x) => setForm({ payment: null, enrollmentId: x.enrollment_id, month: firstUnpaidMonth(x.due_months) }),
+                  onFollowup: setFollowing,
+                }}
+                page={d}
+              />
+              <Pager page={page} pageSize={DEBTOR_PAGE_SIZE} total={d.total} onChange={setPage} />
             </>
           )}
         </QueryState>
@@ -608,7 +690,8 @@ export default function PaymentsPage() {
         </DrawerContent>
       </Drawer>
 
-      {form && <PaymentFormModal enrollmentId={form.enrollmentId} payment={form.payment} onClose={() => setForm(null)} />}
+      {form && <PaymentFormModal enrollmentId={form.enrollmentId} month={form.month} payment={form.payment} onClose={() => setForm(null)} />}
+      {following && <FollowupModal row={following} onClose={() => setFollowing(null)} />}
       {removing && (
         <ConfirmModal
           confirmLabel="Удалить"
