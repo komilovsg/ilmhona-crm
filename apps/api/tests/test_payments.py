@@ -276,7 +276,7 @@ async def test_debtors_list_equals_the_debt_math_and_exports(admin: httpx.AsyncC
     rows = [tuple(c.value for c in row) for row in ws.iter_rows()]
     assert rows[0][0] == "Студент" and rows[1][0] == "Должник" and rows[1][8] == 600
     audit = await sql("SELECT diff FROM audit_log WHERE action = 'export' AND entity = 'debtor'")
-    assert len(audit) == 1 and audit[0][0]["rows"] == 3  # one cohort row + «Итого» + one debtor
+    assert len(audit) == 1 and audit[0][0]["rows"] == 1  # the debtors only, not the summary sheet
 
 
 def _book(content: bytes) -> dict[str, list[tuple[Any, ...]]]:

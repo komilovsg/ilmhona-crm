@@ -444,6 +444,7 @@ async def _debtors(
     cohort_id: uuid.UUID | None,
     state: CohortState = "active",
     work: str = "all",
+    sort: Literal["group", "debt"] = "group",
 ) -> list[dict[str, Any]]:
     rows = (await db.execute(_debtor_select(p, q, branch_id, cohort_id, state))).all()
     money = await enrollment_money_rows(db, [r[:6] for r in rows])
@@ -472,6 +473,9 @@ async def _debtors(
         r["work_state"] = work_state(r["followup"], on)
     if work != "all":
         out = [r for r in out if r["work_state"] == work]
+    if sort == "debt":  # the biggest debtors first, whatever the cohort
+        out.sort(key=lambda r: (-r["debt"], r["student_name"], str(r["enrollment_id"])))
+        return out
     # biggest group first (the manager walks the worst cohorts first), then the debt
     total = {g["cohort_id"]: g["debt"] for g in _groups(out)}
     out.sort(
@@ -516,10 +520,11 @@ async def list_debtors(
     cohort_id: uuid.UUID | None = None,
     state: CohortState = "active",
     work: Annotated[str, Query(pattern="^(" + "|".join(WORK_STATES) + ")$")] = "all",
+    sort: Literal["group", "debt"] = "group",
     page: Page = 1,
     page_size: PageSize = 25,
 ) -> dict[str, Any]:
-    rows = await _debtors(db, p, q, branch_id, cohort_id, state, work)
+    rows = await _debtors(db, p, q, branch_id, cohort_id, state, work, sort)
     start = (page - 1) * page_size
     return {
         "items": rows[start : start + page_size],
@@ -622,7 +627,7 @@ async def export_debtors(
         entity="debtor",
         slug="dolzhniki",
         sheets=[
-            Sheet("По потокам", COHORT_COLUMNS, _by_cohort(rows)),
+            Sheet("По потокам", COHORT_COLUMNS, _by_cohort(rows), counted=False),
             Sheet("Должники", DEBTOR_COLUMNS, rows),
         ],
         filters={

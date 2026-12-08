@@ -209,6 +209,19 @@ async def test_dashboard_debtor_tile_equals_both_linked_lists(admin: httpx.Async
     assert float(tile["active_sum"]) == pytest.approx(float(active["total_debt"]))
 
 
+async def test_sort_by_debt_puts_the_biggest_debtor_first(admin: httpx.AsyncClient) -> None:
+    s = await _setup(admin)  # A: 2 x 1000, B: 1 x 600
+    big = await running_cohort(admin, name="Big", back=1, weeks=20, price=600)  # owes 1200 alone
+    rich = await enroll(admin, big, "Крупнов")
+    grouped = (await admin.get(f"{P}/debtors", params={"page_size": 5})).json()["items"]
+    assert grouped[0]["enrollment_id"] != rich  # the biggest group comes first by default
+    top = (await admin.get(f"{P}/debtors", params={"sort": "debt", "page_size": 5})).json()
+    debts = [float(i["debt"]) for i in top["items"]]
+    assert top["items"][0]["enrollment_id"] == rich and debts == sorted(debts, reverse=True)
+    assert top["total"] == 4 and s["a"]["code"]  # the finished cohort's debtor is not active
+    assert (await admin.get(f"{P}/debtors", params={"sort": "x"})).status_code == 422
+
+
 async def test_migration_0040_up_down_up_and_single_head() -> None:
     cfg = Config("alembic.ini")
     assert ScriptDirectory.from_config(cfg).get_heads() == ["0040"]

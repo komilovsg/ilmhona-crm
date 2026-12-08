@@ -90,6 +90,8 @@ class Sheet[T]:
     title: str
     columns: Sequence[Col[T]]
     rows: Sequence[T]
+    # false: a summary sheet whose rows are not table rows (the audit entry leaves it out)
+    counted: bool = True
 
 
 def _write_sheet[T](wb: Any, sheet: Sheet[T]) -> None:
@@ -171,7 +173,7 @@ async def workbook_response(
         entity,
         None,
         {
-            "rows": sum(len(s.rows) for s in sheets),
+            "rows": sum(len(s.rows) for s in sheets if s.counted),
             "filters": {k: v for k, v in filters.items() if v not in (None, "")},
         },
         branch_id=p.branch_id,

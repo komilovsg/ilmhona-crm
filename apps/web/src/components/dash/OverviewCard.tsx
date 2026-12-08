@@ -100,7 +100,7 @@ const DEBTOR_ROWS = 5;
 function DebtorsWidget() {
   const debtors = useQuery({
     queryKey: ["dashboard", "debtors"],
-    queryFn: () => api<DebtorsPage>("/api/v1/payments/debtors", { params: { state: "all", page_size: String(DEBTOR_ROWS) } }),
+    queryFn: () => api<DebtorsPage>("/api/v1/payments/debtors", { params: { state: "all", sort: "debt", page_size: String(DEBTOR_ROWS) } }),
   });
 
   if (debtors.isPending) return <Bone className="h-48 w-full rounded-2xl" />;
