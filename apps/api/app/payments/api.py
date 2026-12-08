@@ -30,7 +30,7 @@ from sqlalchemy.orm import aliased
 from app.audit.log import diff_of, record
 from app.audit.sentences import money_text
 from app.auth.deps import Principal, require, require_csrf_header
-from app.cohorts.status import ACTIVE, CANCELLED, DONE, RECRUITING, today
+from app.cohorts.status import CLOSED_STATUSES, OPEN_STATUSES, today
 from app.core import clock
 from app.core.db import DB
 from app.core.errors import FORBIDDEN, NOT_FOUND, DomainError
@@ -389,7 +389,7 @@ def can_view_payments(p: Principal) -> bool:
 
 
 CohortState = Literal["active", "done", "all"]
-CohortStates = {"active": (RECRUITING, ACTIVE), "done": (DONE, CANCELLED)}
+CohortStates = {"active": OPEN_STATUSES, "done": CLOSED_STATUSES}
 
 
 def _debtor_select(

@@ -196,6 +196,19 @@ async def test_followup_audit_sentence_and_export_columns(admin: httpx.AsyncClie
     assert {r[0].value for r in list(only.iter_rows())[1:]} == {"Бахтиёров", "Вахобов"}
 
 
+async def test_dashboard_debtor_tile_equals_both_linked_lists(admin: httpx.AsyncClient) -> None:
+    await _setup(admin)
+    r = await admin.get("/api/v1/dashboard/cards/queues")
+    assert r.status_code == 200, r.text
+    tile = next(t for t in r.json()["tiles"] if t["key"] == "debtors")
+    every = (await admin.get(f"{P}/debtors", params={"state": "all", "page_size": 1})).json()
+    active = (await admin.get(f"{P}/debtors", params={"page_size": 1})).json()
+    assert tile["count"] == every["total"] == 4
+    assert float(tile["sum"]) == pytest.approx(float(every["total_debt"]))
+    assert tile["active_count"] == active["total"] == 3
+    assert float(tile["active_sum"]) == pytest.approx(float(active["total_debt"]))
+
+
 async def test_migration_0040_up_down_up_and_single_head() -> None:
     cfg = Config("alembic.ini")
     assert ScriptDirectory.from_config(cfg).get_heads() == ["0040"]

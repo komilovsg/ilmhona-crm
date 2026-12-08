@@ -16,7 +16,7 @@ import { CardSkeleton, DashCard, GrowX, TONE_TEXT } from "./shell";
 
 // ---- queue tiles ----------------------------------------------------------------------------
 
-type TileView = { label: string; hint: string; href: string; accent: string };
+type TileView = { label: string; hint: string; href: string; accent: string; extra?: { text: string; href: string } };
 
 function viewOf(t: Tile): TileView {
   switch (t.key) {
@@ -28,7 +28,14 @@ function viewOf(t: Tile): TileView {
         accent: "border-t-primary",
       };
     case "debtors":
-      return { label: "Должники", hint: formatPrice(t.sum), href: "/payments?tab=debtors", accent: "border-t-danger" };
+      // the tile counts every cohort, so it opens the list of every cohort; the active ones are one tap away
+      return {
+        label: "Должники",
+        hint: formatPrice(t.sum),
+        href: "/payments?tab=debtors&state=all",
+        accent: "border-t-danger",
+        extra: { text: `в активных потоках: ${t.active_count} · ${formatPrice(t.active_sum)}`, href: "/payments?tab=debtors" },
+      };
     case "pending":
       return { label: "Подтвердить оплаты", hint: formatPrice(t.sum), href: "/payments?status=ожидает", accent: "border-t-warning" };
     case "overdue_cohorts":
@@ -77,14 +84,21 @@ export function QueuesCard({ branch }: { branch: string }) {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: reduced ? 0 : 0.5, ease: EASE_OUT, delay: reduced ? 0 : i * 0.06 }}
               >
-                <Link
-                  className={clsx("flex h-[9.25rem] min-w-0 flex-col gap-1.5 rounded-[1.125rem] border-t-[3px] bg-content1 p-4 transition-colors hover:bg-content2 md:p-5", v.accent)}
-                  href={v.href}
+                <div
+                  className={clsx("relative flex h-full min-h-[9.25rem] min-w-0 flex-col gap-1.5 rounded-[1.125rem] border-t-[3px] bg-content1 p-4 transition-colors hover:bg-content2 md:p-5", v.accent)}
                 >
-                  <span className="line-clamp-2 min-h-8 text-[0.8125rem] leading-4 text-default-500 md:text-sm md:leading-4">{v.label}</span>
-                  <span className="font-display text-[2.5rem] font-bold leading-none tabular-nums">{t.count}</span>
-                  <span className="truncate text-[0.8125rem] text-default-500">{v.hint}</span>
-                </Link>
+                  {/* the whole tile is the link; a second link (v.extra) sits above it */}
+                  <Link className="flex min-w-0 flex-col gap-1.5 after:absolute after:inset-0 after:rounded-[1.125rem]" href={v.href}>
+                    <span className="line-clamp-2 min-h-8 text-[0.8125rem] leading-4 text-default-500 md:text-sm md:leading-4">{v.label}</span>
+                    <span className="font-display text-[2.5rem] font-bold leading-none tabular-nums">{t.count}</span>
+                    <span className="truncate text-[0.8125rem] text-default-500">{v.hint}</span>
+                  </Link>
+                  {v.extra && (
+                    <Link className="relative z-10 line-clamp-2 min-h-8 text-[0.8125rem] leading-4 text-brand-text hover:underline" href={v.extra.href}>
+                      {v.extra.text}
+                    </Link>
+                  )}
+                </div>
               </motion.li>
             );
           })}

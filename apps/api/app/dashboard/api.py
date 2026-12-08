@@ -10,6 +10,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 
 from app.auth.deps import CurrentUser, Principal, require_csrf_header
+from app.cohorts.status import OPEN_STATUSES
 from app.core.db import DB
 from app.core.errors import FORBIDDEN, DomainError
 from app.education.scope import is_instructor
@@ -19,6 +20,7 @@ from app.metrics.money import debt_summary, today
 from app.metrics.reports import callback_leads, hidden_money, hide_money
 from app.metrics.sales import callbacks_today
 from app.metrics.stale import closing_soon
+from app.models import Cohort
 from app.permissions import allows
 from app.reports.api import scope_of
 
@@ -240,7 +242,19 @@ async def queues(
         )
     if _can(p, "payments"):
         debtors, debt = await debt_summary(db, scope.cohort)
-        tiles.append({"key": "debtors", "count": debtors, "sum": debt})
+        # the same debt, only the cohorts that are still running (the debtors tab's «Активные»)
+        open_n, open_debt = await debt_summary(
+            db, [*scope.cohort, Cohort.status.in_(OPEN_STATUSES)]
+        )
+        tiles.append(
+            {
+                "key": "debtors",
+                "count": debtors,
+                "sum": debt,
+                "active_count": open_n,
+                "active_sum": open_debt,
+            }
+        )
         pending = await dash.pending_payments(db, scope.cohort)
         tiles.append({"key": "pending", "count": pending["count"], "sum": pending["sum"]})
     if _can(p, "cohorts"):

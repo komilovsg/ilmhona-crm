@@ -33,6 +33,9 @@ CANCELLED = "отменён"
 GRADUATE = "выпускник"
 COMPLETED = "завершил"
 STATUSES = (RECRUITING, ACTIVE, DONE, CANCELLED)
+# the debtors «Активные» / «Завершённые» filter and the dashboard's «в активных потоках»
+OPEN_STATUSES = (RECRUITING, ACTIVE)
+CLOSED_STATUSES = (DONE, CANCELLED)
 
 
 def today() -> date:
