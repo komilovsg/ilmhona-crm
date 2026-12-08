@@ -38,7 +38,7 @@ from app.core.search import search_clause
 from app.core.versioning import Version, check_version, lock
 from app.donors.errors import PAYMENT_DONOR_FUNDED, PAYMENT_NOT_PAYING
 from app.education.scope import check_cohort_visible, cohort_filters, is_instructor
-from app.export import MAX_ROWS, Col, check_cap, xlsx_response
+from app.export import MAX_ROWS, Col, Sheet, check_cap, workbook_response, xlsx_response
 from app.metrics import cohort_enrolled
 from app.metrics.donors import cohort_funding_counts
 from app.metrics.money import (
@@ -405,12 +405,14 @@ def _debtor_select(
             Student.phone,
             Course.name,
             Branch.name,
+            AppUser.full_name,
         )
         .select_from(Enrollment)
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
         .join(Student, Student.id == Enrollment.student_id)
         .join(Course, Course.id == Cohort.course_id)
         .join(Branch, Branch.id == Cohort.branch_id)
+        .outerjoin(AppUser, AppUser.id == Cohort.instructor_id)
         .where(*where)
     )
 
@@ -434,15 +436,36 @@ async def _debtors(
             "cohort_code": code,
             "course_name": course,
             "branch_name": branch,
+            "instructor_name": tutor,
             "price_month": price,
             "months": cohort_months(start, end),
             **money[eid],
         }
-        for eid, _, _, price, start, end, cid, code, sid, name, phone, course, branch in rows
+        for eid, _, _, price, start, end, cid, code, sid, name, phone, course, branch, tutor in rows
         if money[eid]["debt"] > 0
     ]
     out.sort(key=lambda r: (-r["debt"], r["student_name"], str(r["enrollment_id"])))
     return out
+
+
+@router.get("/debtors/cohort-options")
+async def debtor_cohort_options(
+    p: View, db: DB, branch_id: uuid.UUID | None = None
+) -> list[dict[str, Any]]:
+    """Cohorts the user may see, for the «Поток» filter of the debtors tab."""
+    where = cohort_filters(p)
+    if branch_id:
+        where.append(Cohort.branch_id == branch_id)
+    rows = (
+        await db.execute(
+            select(Cohort.id, Cohort.code, Course.name)
+            .join(Course, Course.id == Cohort.course_id)
+            .where(*where)
+            .order_by(Cohort.code, Cohort.id)
+            .limit(MAX_ROWS)
+        )
+    ).all()
+    return [{"id": cid, "code": code, "course_name": course} for cid, code, course in rows]
 
 
 @router.get("/debtors")
@@ -484,6 +507,46 @@ DEBTOR_COLUMNS: list[Col[dict[str, Any]]] = [
 ]
 
 
+COHORT_COLUMNS: list[Col[dict[str, Any]]] = [
+    Col("Поток", lambda r: r["cohort"]),
+    Col("Курс", lambda r: r["course"]),
+    Col("Филиал", lambda r: r["branch"]),
+    Col("Инструктор", lambda r: r["instructor"]),
+    Col("Должников", lambda r: r["debtors"], "int"),
+    Col("Долг", lambda r: r["debt"], "money"),
+]
+
+
+def _by_cohort(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per cohort with debtors (sorted by code) and a closing «Итого»; sums of the same
+    per-student debt the list shows."""
+    groups: dict[uuid.UUID, dict[str, Any]] = {}
+    for r in rows:
+        g = groups.setdefault(
+            r["cohort_id"],
+            {
+                "cohort": r["cohort_code"],
+                "course": r["course_name"],
+                "branch": r["branch_name"],
+                "instructor": r["instructor_name"],
+                "debtors": 0,
+                "debt": ZERO,
+            },
+        )
+        g["debtors"] += 1
+        g["debt"] += r["debt"]
+    out = sorted(groups.values(), key=lambda g: g["cohort"])
+    total = {
+        "cohort": "Итого",
+        "course": None,
+        "branch": None,
+        "instructor": None,
+        "debtors": sum(g["debtors"] for g in out),
+        "debt": sum((g["debt"] for g in out), ZERO),
+    }
+    return [*out, total]
+
+
 @router.get("/debtors/export")
 async def export_debtors(
     p: View,
@@ -494,14 +557,18 @@ async def export_debtors(
 ) -> Response:
     rows = await _debtors(db, p, q, branch_id, cohort_id)
     check_cap(rows)
-    return await xlsx_response(
+    rows.sort(
+        key=lambda r: (r["cohort_code"], -r["debt"], r["student_name"], str(r["enrollment_id"]))
+    )
+    return await workbook_response(
         db,
         p,
         entity="debtor",
         slug="dolzhniki",
-        title="Должники",
-        columns=DEBTOR_COLUMNS,
-        rows=rows,
+        sheets=[
+            Sheet("По потокам", COHORT_COLUMNS, _by_cohort(rows)),
+            Sheet("Должники", DEBTOR_COLUMNS, rows),
+        ],
         filters={"q": q, "branch_id": branch_id, "cohort": cohort_id},
     )
 

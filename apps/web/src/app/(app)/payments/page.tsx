@@ -30,9 +30,10 @@ import { useCanPay, useRefreshMoney, useSeesPayments } from "@/hooks/money";
 import { useBranches, useMe } from "@/hooks/queries";
 import { api } from "@/lib/api";
 import { useBrowserValue } from "@/lib/client-store";
+import { useUrlState } from "@/hooks/url-state";
 import { formatPrice, fullDate, todayIso } from "@/lib/education";
 import { telHref } from "@/lib/format";
-import { methodLabel, monthOf, monthOptions, PAYMENT_METHODS, PAYMENT_STATUSES, paymentTone } from "@/lib/money";
+import { cohortChoices, methodLabel, monthOf, monthOptions, PAYMENT_METHODS, PAYMENT_STATUSES, paymentTone } from "@/lib/money";
 import type { DebtorRow, DebtorsPage, PaymentRow, PaymentsPage } from "@/lib/money-types";
 import type { DueMonth } from "@/lib/payment-month";
 import { debtLines, discountText } from "@/lib/payment-month";
@@ -45,12 +46,22 @@ const PaymentFormModal = lazyModal(() => import("./PaymentFormModal").then((m) =
 
 const PAGE_SIZE = 25;
 type Tab = "payments" | "debtors";
-type Filters = { q: string; status: string | null; method: string | null; month: string | null; branch: string | null };
-const NO_FILTERS: Filters = { q: "", status: null, method: null, month: null, branch: null };
+type Filters = { q: string; status: string | null; method: string | null; month: string | null; branch: string | null; cohort: string | null };
+const NO_FILTERS: Filters = { q: "", status: null, method: null, month: null, branch: null, cohort: null };
+// the debtors «Поток» filter lives in the address (like the other list filters)
+const COHORT_URL: { cohort: string | null } = { cohort: null };
 
 function FilterFields({ filters, set, debtors }: { filters: Filters; set: (f: Filters) => void; debtors: boolean }) {
   const { data: me } = useMe();
   const { data: branches = [] } = useBranches();
+  const { data: cohorts = [] } = useQuery({
+    queryKey: ["debtor-cohorts", filters.branch],
+    queryFn: () =>
+      api<{ id: string; code: string; course_name: string }[]>("/api/v1/payments/debtors/cohort-options", {
+        params: { branch_id: filters.branch ?? undefined },
+      }),
+    enabled: debtors,
+  });
 
   return (
     <>
@@ -89,7 +100,17 @@ function FilterFields({ filters, set, debtors }: { filters: Filters; set: (f: Fi
           label="Филиал"
           options={branches.map((b) => ({ key: b.id, label: b.name }))}
           value={filters.branch}
-          onChange={(branch) => set({ ...filters, branch })}
+          onChange={(branch) => set({ ...filters, branch, cohort: null })}
+        />
+      )}
+      {debtors && (
+        <SelectField filter
+          allLabel="Все потоки"
+          className="md:w-56"
+          label="Поток"
+          options={cohortChoices(cohorts)}
+          value={filters.cohort}
+          onChange={(cohort) => set({ ...filters, cohort })}
         />
       )}
     </>
@@ -346,9 +367,10 @@ export default function PaymentsPage() {
   // the dashboard links here with ?status=ожидает; a pick on the page wins
   const urlStatus = useBrowserValue<string | null>(() => new URLSearchParams(window.location.search).get("status"), null, "ilm-payments-status");
   const [pickedFilters, setFilters] = useState<Filters | null>(null);
+  const [{ cohort }, setUrl] = useUrlState(COHORT_URL);
   const filters = useMemo<Filters>(
-    () => pickedFilters ?? { ...NO_FILTERS, status: PAYMENT_STATUSES.find((s) => s === urlStatus) ?? null },
-    [pickedFilters, urlStatus],
+    () => ({ ...(pickedFilters ?? { ...NO_FILTERS, status: PAYMENT_STATUSES.find((s) => s === urlStatus) ?? null }), cohort }),
+    [pickedFilters, urlStatus, cohort],
   );
   const [page, setPage] = useState(1);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -374,12 +396,13 @@ export default function PaymentsPage() {
     enabled: sees && !debtors,
   });
   const owed = useQuery({
-    queryKey: ["debtors", filters.q, filters.branch, page],
+    queryKey: ["debtors", filters.q, filters.branch, filters.cohort, page],
     queryFn: () =>
       api<DebtorsPage>("/api/v1/payments/debtors", {
         params: {
           q: filters.q.trim() || undefined,
           branch_id: filters.branch ?? undefined,
+          cohort_id: filters.cohort ?? undefined,
           page: String(page),
           page_size: String(PAGE_SIZE),
         },
@@ -420,6 +443,7 @@ export default function PaymentsPage() {
 
   const set = (next: Filters) => {
     setFilters(next);
+    setUrl({ cohort: next.cohort });
     setPage(1);
   };
   const actions: Actions = {
@@ -430,7 +454,7 @@ export default function PaymentsPage() {
     remove: setRemoving,
   };
   const activeFilters = debtors
-    ? [filters.branch].filter(Boolean).length
+    ? [filters.branch, filters.cohort].filter(Boolean).length
     : [filters.status, filters.method, filters.month, filters.branch].filter(Boolean).length;
   const filtered = activeFilters > 0 || !!filters.q.trim();
   const summary = list.data?.summary;
@@ -446,7 +470,7 @@ export default function PaymentsPage() {
         actions={
           <>
             <ExportButton
-              params={debtors ? { q: filters.q.trim(), branch_id: filters.branch } : {
+              params={debtors ? { q: filters.q.trim(), branch_id: filters.branch, cohort_id: filters.cohort } : {
                 q: filters.q.trim(),
                 status: filters.status,
                 method: filters.method,

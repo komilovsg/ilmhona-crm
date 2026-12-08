@@ -106,6 +106,11 @@ export function validRate(text: string): boolean {
   return MONEY_TEXT.test(moneyInput(text));
 }
 
+/** Choices of the debtors «Поток» filter: «code · course», in the order the server sent. */
+export function cohortChoices(items: { id: string; code: string; course_name: string }[]): { key: string; label: string }[] {
+  return items.map((c) => ({ key: c.id, label: `${c.code} · ${c.course_name}` }));
+}
+
 export function newKey(): string {
   return globalThis.crypto.randomUUID();
 }

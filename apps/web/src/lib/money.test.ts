@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   amountText,
+  cohortChoices,
   methodLabel,
   monthLabel,
   monthOptions,
@@ -72,4 +73,18 @@ test("one money parser: comma, spaces and dot all work", () => {
   }
   assert.ok(!validAmount("0") && validRate("0"));
   for (const bad of ["", "abc", "1,5,5", "-5", "1500,555"]) assert.ok(!validRate(bad), bad);
+});
+
+test("cohortChoices labels a cohort with its course and keeps the order", () => {
+  assert.deepEqual(
+    cohortChoices([
+      { id: "1", code: "WEB-1", course_name: "Веб" },
+      { id: "2", code: "UX-2", course_name: "Дизайн" },
+    ]),
+    [
+      { key: "1", label: "WEB-1 · Веб" },
+      { key: "2", label: "UX-2 · Дизайн" },
+    ],
+  );
+  assert.deepEqual(cohortChoices([]), []);
 });
