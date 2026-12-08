@@ -10,6 +10,8 @@ import {
   dueText,
   holdText,
   monthConflictText,
+  monthAllowed,
+  monthChoices,
   monthKind,
   monthOptionLabel,
   monthStateLabel,
@@ -160,4 +162,27 @@ test("a month with a discount is measured against the discounted price", () => {
   );
   assert.equal(discountText({ discount_percent: 20, discount_amount: "100.00" }), "20% · 100 TJS");
   assert.equal(discountText({ discount_percent: null, discount_amount: "0.00" }), null);
+});
+
+test("a payment's month past the cohort's count stays offered when it is edited", () => {
+  assert.deepEqual(monthChoices(2), [1, 2]);
+  assert.deepEqual(monthChoices(1, 3), [1, 3]);
+  assert.deepEqual(monthChoices(3, 2), [1, 2, 3]);
+  assert.equal(monthAllowed(3, 1, 3), true);
+  assert.equal(monthAllowed(1, 1, 3), true);
+  assert.equal(monthAllowed(2, 1, 3), false);
+  assert.equal(monthAllowed(2, 1), false);
+  assert.equal(monthAllowed(null, 4), false);
+  assert.equal(monthAllowed(0, 4), false);
+  assert.equal(monthOptionLabel(3, undefined, 1), "3 (вне графика)");
+  assert.equal(monthOptionLabel(1, undefined, 1), "1-й");
+});
+
+test("a month past the count is «вне графика», never a paid or an unpaid month", () => {
+  const extra = { month_no: 2, state: "оплачен" as const, paid: "500.00", pending: "0.00", price: "500.00", remaining: "0.00", started: false, extra: true };
+
+  assert.equal(monthKind(extra), "extra");
+  assert.equal(monthKind({ ...extra, state: "частично", awaiting: true }), "extra");
+  assert.equal(monthStateLabel(extra), "вне графика: 500 TJS");
+  assert.equal(paidCountLabel([{ state: "оплачен", pending: "0" }, extra], 1), "1 из 1");
 });

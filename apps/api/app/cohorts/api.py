@@ -12,7 +12,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
@@ -117,7 +117,7 @@ OPEN_FROM, OPEN_TO = time(7, 0), time(22, 0)
 Day = Annotated[date, Field(ge=MIN_DATE, le=MAX_DATE)]
 Capacity = Annotated[int, Field(ge=1, le=100)]
 Price = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)]
-BillingMonths = Annotated[int, Field(ge=1, le=36)]
+BillingMonths = Annotated[int, Field(ge=1, le=36, strict=True)]
 Funding = Literal["платный", "бесплатный", "донор", "смешанный"]
 DonorIds = Annotated[list[uuid.UUID], Field(max_length=20)]
 WEEKDAY_NAMES = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
@@ -620,11 +620,24 @@ async def list_instructors(
     return [{"id": i, "full_name": n, "branch_id": b} for i, n, b in rows.all()]
 
 
+class BillingDates(Strict):
+    start_date: Day
+    end_date: Day
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_date < self.start_date:
+            raise ValueError("end_date must be after start_date")
+        return self
+
+
 @router.get("/cohorts/billing-months")
-async def billing_months_by_dates(p: View, start_date: Day, end_date: Day) -> dict[str, int]:
+async def billing_months_by_dates(
+    p: View, dates: Annotated[BillingDates, Query()]
+) -> dict[str, int]:
     """«Месяцев к оплате» as the dates give it: what the cohort form shows next to the empty
     field before the cohort is saved."""
-    return {"months": auto_months(start_date, end_date)}
+    return {"months": auto_months(dates.start_date, dates.end_date)}
 
 
 @router.post("/cohorts", status_code=201)

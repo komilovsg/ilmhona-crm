@@ -53,18 +53,33 @@ export type MonthState = {
   awaiting?: boolean;
   /** The month has begun (false: «не наступил»). */
   started?: boolean;
+  /** A month past the cohort's count that holds a payment («вне графика»): never owed. */
+  extra?: boolean;
 };
 
 export type DueMonth = { month_no: number; remaining: Money; awaiting?: boolean };
 
-/** The chip a month gets: оплачен / ожидает / не оплачен (began, not covered) / не наступил. */
-export type MonthKind = "paid" | "awaiting" | "unpaid" | "future";
+/** The chip a month gets: оплачен / ожидает / не оплачен (began, not covered) / не наступил / вне графика. */
+export type MonthKind = "paid" | "awaiting" | "unpaid" | "future" | "extra";
 
-export function monthKind(s: Pick<MonthState, "state" | "awaiting" | "started">): MonthKind {
+export function monthKind(s: Pick<MonthState, "state" | "awaiting" | "started" | "extra">): MonthKind {
+  if (s.extra) return "extra";
   if (s.awaiting) return "awaiting";
   if (s.state === "оплачен") return "paid";
 
   return s.started === false ? "future" : "unpaid";
+}
+
+/** The months the payment form offers: the cohort's, and the edited payment's own month when it is past them. */
+export function monthChoices(months: number, own: number | null = null): number[] {
+  const list = Array.from({ length: months }, (_, i) => i + 1);
+
+  return own !== null && own > months ? [...list, own] : list;
+}
+
+/** A payment's month is one of the cohort's, or the month the edited payment already has. */
+export function monthAllowed(month: number | null, months: number, own: number | null = null): boolean {
+  return month !== null && Number.isInteger(month) && month >= 1 && (month <= months || month === own);
 }
 
 /** First month that still takes a payment; null when every month is full. */
@@ -151,8 +166,9 @@ export function monthConflictText(error: unknown): string | null {
 
 /** «не оплачен» · «частично: 200 из 500 TJS» · «оплачен» · «переплата 200 TJS». */
 export function monthStateLabel(
-  s: Pick<MonthState, "state" | "paid" | "price" | "overpaid"> & Partial<Pick<MonthState, "awaiting" | "started" | "discount">>,
+  s: Pick<MonthState, "state" | "paid" | "price" | "overpaid"> & Partial<Pick<MonthState, "awaiting" | "started" | "discount" | "extra">>,
 ): string {
+  if (s.extra) return `вне графика: ${tjs(s.paid)}`;
   if (s.awaiting) return "ожидает подтверждения";
   if (monthKind(s) === "future") return "не наступил";
   if (Number(s.overpaid ?? 0) > 0) return `переплата ${tjs(s.overpaid ?? 0)}`;
@@ -165,8 +181,8 @@ export function monthStateLabel(
  * «1 из 4» — months оплачен by the same definition as the cap (pending + confirmed ≥ price);
  * «(1 ожидает подтверждения)» when some of them are covered by pending payments.
  */
-export function paidCountLabel(states: Pick<MonthState, "state" | "pending">[], months: number): string {
-  const paid = states.filter((s) => s.state === "оплачен");
+export function paidCountLabel(states: Pick<MonthState, "state" | "pending" | "extra">[], months: number): string {
+  const paid = states.filter((s) => s.state === "оплачен" && !s.extra);
   const waiting = paid.filter((s) => Number(s.pending) > 0).length;
 
   return `${paid.length} из ${months}${waiting ? ` (${waiting} ожидает подтверждения)` : ""}`;
@@ -175,8 +191,10 @@ export function paidCountLabel(states: Pick<MonthState, "state" | "pending">[], 
 /** The month picker's label: «2-й», «2-й · оплачен», «2-й · частично: 200 из 500 TJS · ожидает». */
 export function monthOptionLabel(
   month: number,
-  state: (Pick<MonthState, "state" | "paid" | "price" | "pending" | "overpaid"> & Pick<Partial<MonthState>, "discount">) | undefined,
+  state: (Pick<MonthState, "state" | "paid" | "price" | "pending" | "overpaid"> & Pick<Partial<MonthState>, "discount" | "extra">) | undefined,
+  months?: number,
 ): string {
+  if (state?.extra || (months !== undefined && month > months)) return `${month} (вне графика)`;
   if (!state || state.state === "не оплачен") return `${month}-й`;
 
   // short enough for a 390 px phone: «3-й · 50,50 / 350 · ожидает»

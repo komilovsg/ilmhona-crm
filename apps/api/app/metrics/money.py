@@ -12,8 +12,9 @@
   price_month × months owed (`owed_month_numbers`: from the month the student is billed since to
   the month today is in, a month being owed from the day it begins, never past the cohort's
   count), debt = max(expected − paid − discount, 0). A payment stored for a month past the count
-  (the count was larger once) still counts as money paid. An expelled student owes nothing more:
-  debt 0.
+  (the count was larger once) still counts as money paid; its month is listed after the cohort's
+  months as `extra` («вне графика»): never owed, never «paid months». An expelled student owes
+  nothing more: debt 0.
 - Donors (`app.donors.funding`): a donor-funded enrollment, and one marked «не платит», owes
   nothing (its price is 0) and is never a debtor, nor in this month's expected money, nor in the
   payment form's choices. After a move from either to paying themself (`pays_from`) the months
@@ -331,6 +332,7 @@ async def enrollment_money_rows(
         total, off = received[eid], money(sum(confirmed_off[eid].values(), ZERO))
         owed = owed_month_numbers(since, start, end, on, manual)
         expected = price * len(owed)
+        count = cohort_months(start, end, manual)
         states = [
             month_info(
                 m,
@@ -342,13 +344,31 @@ async def enrollment_money_rows(
                 discount[eid].get(m, ZERO),
                 confirmed_off[eid].get(m, ZERO),
             )
-            for m in range(1, cohort_months(start, end, manual) + 1)
+            for m in range(1, count + 1)
+        ]
+        # months past the count that hold a payment: shown, never owed
+        states += [
+            month_info(
+                m,
+                entered[eid][m],
+                pending[eid].get(m, ZERO),
+                price,
+                confirmed[eid].get(m, ZERO),
+                False,
+                discount[eid].get(m, ZERO),
+                confirmed_off[eid].get(m, ZERO),
+                extra=True,
+            )
+            for m in sorted(entered[eid])
+            if m > count
         ]
         out[eid] = {
             "paid": total,
             "discount": off,
             # one definition with the payment cap: pending + confirmed reach the price
-            "paid_months": [st["month_no"] for st in states if st["state"] == MONTH_PAID],
+            "paid_months": [
+                st["month_no"] for st in states if st["state"] == MONTH_PAID and not st["extra"]
+            ],
             "expected": expected,
             "debt": debt_of(expected, total + off, status),
             "month_states": states,
@@ -380,6 +400,8 @@ def month_info(
     started: bool = True,
     discount: Decimal = ZERO,
     confirmed_discount: Decimal = ZERO,
+    *,
+    extra: bool = False,
 ) -> dict[str, Any]:
     """The state of one month of an enrollment (pending + confirmed count, like the payment rule):
     оплачен (reaches the price), частично (something, less than the price), не оплачен.
@@ -387,7 +409,8 @@ def month_info(
     the result is the money only, `discount` what the month's discount takes off
     (`confirmed_discount`: of the confirmed payments).
     `awaiting`: «оплачен» only thanks to pending payments: the debt (confirmed only) still counts
-    the month, `due_remaining` is what the debt counts for it. `started`: the month has begun."""
+    the month, `due_remaining` is what the debt counts for it. `started`: the month has begun.
+    `extra`: a month past the cohort's count that holds a payment («вне графика»)."""
     if confirmed is None:
         confirmed = entered - pending
     if month_full(entered, price) or (price <= 0 and entered > 0):
@@ -401,6 +424,7 @@ def month_info(
         "month_no": month_no,
         "awaiting": awaiting,
         "started": started,
+        "extra": extra,
         "confirmed": confirmed,
         "due_remaining": max(price - confirmed, ZERO) if awaiting else max(price - entered, ZERO),
         "paid": entered - discount,
@@ -660,7 +684,9 @@ async def salary_rows(
     on: date | None = None,
 ) -> list[dict[str, Any]]:
     """The payout schedule: one row per cohort × month of it (cohorts without an instructor or
-    cancelled have none), with the payout made for it, if any."""
+    cancelled have none), with the payout made for it, if any. A payout stored for a month that
+    is not in the schedule (the cohort got shorter) keeps a row of its own, `extra` («вне
+    графика», nothing expected), so it can still be edited or deleted."""
     on = on or today()
     this_month = first_of_month(on)
     where = [Cohort.instructor_id.is_not(None), Cohort.status != CANCELLED, *cohort_where]
@@ -685,11 +711,17 @@ async def salary_rows(
         payouts = {(po.instructor_id, po.cohort_id, po.period): po for po in found.scalars()}
     rows: list[dict[str, Any]] = []
     for c, instructor, course in cohorts:
-        for period in cohort_periods(c.start_date, c.end_date, c.billing_months):
+        planned = cohort_periods(c.start_date, c.end_date, c.billing_months)
+        stored = {k[2] for k in payouts if k[:2] == (c.instructor_id, c.id)}
+        for period in sorted({*planned, *stored}):
             po = payouts.get((c.instructor_id, c.id, period))  # type: ignore[arg-type]
+            extra = period not in planned
+            rate = ZERO if extra else c.instructor_rate
             paid = po.amount if po else ZERO
-            due = max(c.instructor_rate - paid, ZERO)
-            if po and due == 0:
+            due = max(rate - paid, ZERO)
+            if extra:
+                state = "вне графика"
+            elif po and due == 0:
                 state = "выплачено"
             elif po:
                 state = "частично"
@@ -705,7 +737,8 @@ async def salary_rows(
                     "course_name": course,
                     "branch_id": c.branch_id,
                     "period": period,
-                    "rate": c.instructor_rate,
+                    "extra": extra,
+                    "rate": rate,
                     "paid": paid,
                     "due": due,
                     "state": state,

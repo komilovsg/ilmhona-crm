@@ -905,6 +905,23 @@ def _check_month_no(cohort: Cohort, month_no: int) -> None:
         raise DomainError(PAYMENT_MONTH_INVALID, months=months)
 
 
+async def _check_known_month(
+    db: AsyncSession, enrollment_id: uuid.UUID, cohort: Cohort, month_no: int
+) -> None:
+    """Reading a month (its state, its hold): one of the cohort's months, or a month past the
+    count that already holds a payment. A new payment is still checked by `_check_month_no`."""
+    months = cohort_months(cohort.start_date, cohort.end_date, cohort.billing_months)
+    if month_no <= months:
+        return
+    stored = await db.scalar(
+        select(Payment.id)
+        .where(Payment.enrollment_id == enrollment_id, Payment.month_no == month_no)
+        .limit(1)
+    )
+    if stored is None:
+        raise DomainError(PAYMENT_MONTH_INVALID, months=months)
+
+
 async def _month_payments(
     db: AsyncSession, enrollment_id: uuid.UUID, month_no: int, exclude: uuid.UUID | None = None
 ) -> list[dict[str, Any]]:
@@ -1069,7 +1086,7 @@ async def month_status(
 ) -> dict[str, Any]:
     """What is entered for the month, by whom, and who is entering a payment for it right now."""
     enrollment, cohort = await _enrollment(db, p, enrollment_id)
-    _check_month_no(cohort, month_no)
+    await _check_known_month(db, enrollment.id, cohort, month_no)
     return await _status(db, p, enrollment, cohort, month_no)
 
 
@@ -1081,7 +1098,7 @@ async def hold_month(body: HoldIn, p: Change, db: DB) -> dict[str, Any]:
     # key share first: waits for a create of this enrollment (it locks the enrollment, then
     # drops the creator's hold) instead of deadlocking with it
     enrollment, cohort = await _enrollment(db, p, body.enrollment_id, key_share=True)
-    _check_month_no(cohort, body.month_no)
+    await _check_known_month(db, enrollment.id, cohort, body.month_no)
     now = clock.now()
     await db.execute(
         delete(PaymentHold).where(

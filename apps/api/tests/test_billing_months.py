@@ -2,6 +2,7 @@
 the day it begins, and the cohort's «месяцев к оплате» replaces the count."""
 
 import asyncio
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -30,7 +31,20 @@ from app.metrics.money import (
 )
 from tests.conftest import SERVER_URL, TEST_DB, sql
 from tests.edu import C
-from tests.money import P, cohort_money, enroll, money_of, pay, running_cohort
+from tests.money import (
+    PO,
+    P,
+    S,
+    add_months,
+    cohort_money,
+    enroll,
+    make_payout,
+    money_of,
+    pay,
+    running_cohort,
+    this_month,
+)
+from tests.test_salaries import instructor, schedule_of, set_default_rate
 
 D = date
 
@@ -253,7 +267,7 @@ async def test_a_stored_payment_above_the_new_count_still_computes(
     assert (a["expected"], a["paid"], a["debt"]) == ("500.00", "1000.00", "0.00")
     # paid for month 2 only: that money covers the one month that is owed
     assert (b["expected"], b["paid"], b["debt"]) == ("500.00", "500.00", "0.00")
-    assert [s["month_no"] for s in a["month_states"]] == [1]
+    assert [(s["month_no"], s["extra"]) for s in a["month_states"]] == [(1, False), (2, True)]
     # nothing stored changed, and the screens that read these payments still answer
     assert await sql(stored) == before
     for url, params in (
@@ -310,3 +324,136 @@ async def test_migration_0041_up_down_up_and_single_head() -> None:
         async with server.connect() as conn:
             await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         await server.dispose()
+
+
+# ---- what was stored under the old count stays manageable -------------------------------------
+
+
+async def test_a_stored_month_above_the_count_is_listed_and_readable(
+    admin: httpx.AsyncClient,
+) -> None:
+    cohort = await running_cohort(admin, back=1, weeks=13, price=500)
+    e = await enroll(admin, cohort)
+    await pay(admin, e, month=1, confirm=True)
+    await pay(admin, e, month=2, amount=200)
+    r = await admin.patch(f"{C}/{cohort['id']}", json={"billing_months": 1})
+    assert r.status_code == 200, r.text
+
+    mine = money_of(await cohort_money(admin, cohort), e)
+    states = [(s["month_no"], s["extra"], s["started"], s["state"]) for s in mine["month_states"]]
+    assert states == [(1, False, True, "оплачен"), (2, True, False, "частично")]
+    # never owed, never a «paid month», not in what is expected
+    assert (mine["expected"], mine["debt"], mine["due_months"]) == ("500.00", "0.00", [])
+    assert mine["paid_months"] == [1]
+    await sql("UPDATE payment SET amount = 500 WHERE enrollment_id = :e AND month_no = 2", e=e)
+    again = money_of(await cohort_money(admin, cohort), e)
+    assert (again["paid_months"], again["due_months"]) == ([1], [])
+    opt = (await admin.get(f"{P}/options", params={"enrollment_id": e})).json()[0]
+    assert (opt["months"], [s["month_no"] for s in opt["month_states"] if s["extra"]]) == (1, [2])
+
+    # the stored month answers and can be held; a month with nothing stored is still refused
+    month = await admin.get(f"{P}/month", params={"enrollment_id": e, "month_no": 2})
+    assert (month.status_code, month.json()["month_no"]) == (200, 2)
+    hold = await admin.post(f"{P}/month/hold", json={"enrollment_id": e, "month_no": 2})
+    assert (hold.status_code, hold.json()["acquired"]) == (200, True)
+    r = await admin.get(f"{P}/month", params={"enrollment_id": e, "month_no": 3})
+    assert (r.status_code, r.json()["params"]["months"]) == (422, 1)
+    r = await admin.post(f"{P}/month/hold", json={"enrollment_id": e, "month_no": 3})
+    assert (r.status_code, r.json()["params"]["months"]) == (422, 1)
+    # a new payment for the month above the count stays refused, also next to a stored one
+    body: dict[str, Any] = {
+        "idempotency_key": "6f1f0e0e-0000-4000-8000-000000000002",
+        "enrollment_id": e,
+        "month_no": 2,
+        "amount": "1",
+        "method": "alif",
+        "paid_at": today().isoformat(),
+    }
+    r = await admin.post(P, json=body)
+    assert (r.status_code, r.json()["params"]["months"]) == (422, 1)
+
+
+async def test_a_cohort_without_stored_extras_has_none(admin: httpx.AsyncClient) -> None:
+    cohort = await running_cohort(admin, back=1, weeks=13, price=500)
+    e = await enroll(admin, cohort)
+    await pay(admin, e, month=1, confirm=True)
+    mine = money_of(await cohort_money(admin, cohort), e)
+    assert len(mine["month_states"]) == cohort["months"]
+    assert not any(s["extra"] for s in mine["month_states"])
+
+
+async def test_a_payout_outside_the_shorter_schedule_keeps_its_row(
+    admin: httpx.AsyncClient, browser: Callable[[], httpx.AsyncClient]
+) -> None:
+    uid, _ = await instructor(browser, "ins-bm")
+    await set_default_rate(admin, uid, 1000)
+    cohort = await running_cohort(admin, back=1, weeks=13, instructor_id=str(uid))
+    first, second = add_months(this_month(), -1), this_month()
+    assert (await make_payout(admin, cohort, first)).status_code == 201
+    made = await make_payout(admin, cohort, second, amount="700")
+    assert made.status_code == 201, made.text
+    before = (await admin.get(S, params={"month": "all"})).json()["summary"]
+    r = await admin.patch(f"{C}/{cohort['id']}", json={"billing_months": 1})
+    assert r.status_code == 200, r.text
+
+    data = (await admin.get(S, params={"month": "all"})).json()
+    rows = schedule_of(data, cohort["code"])
+    assert [(x["period"], x["extra"], x["state"]) for x in rows] == [
+        (first.isoformat(), False, "выплачено"),
+        (second.isoformat(), True, "вне графика"),
+    ]
+    extra = rows[1]
+    # nothing is expected for it, the money paid is the same as before
+    assert (extra["rate"], extra["paid"], extra["due"]) == ("0.00", "700.00", "0.00")
+    assert extra["payout"]["id"] == made.json()["id"]
+    s = data["summary"]
+    assert (s["paid_total"], s["paid_month"]) == (before["paid_total"], before["paid_month"])
+    assert (s["total_schedule"], s["fund_month"], s["due_month"]) == ("1000.00", "0.00", "0.00")
+    # a new payout outside the schedule is refused; the stored one is edited and deleted
+    assert (await make_payout(admin, cohort, add_months(this_month(), 1))).status_code == 422
+    url = f"{PO}/{extra['payout']['id']}"
+    assert (await admin.patch(url, json={"amount": "650"})).status_code == 200
+    again = schedule_of((await admin.get(S, params={"month": "all"})).json(), cohort["code"])
+    assert again[1]["paid"] == "650.00"
+    assert (await admin.delete(url)).status_code == 204
+    left = schedule_of((await admin.get(S, params={"month": "all"})).json(), cohort["code"])
+    assert [x["period"] for x in left] == [first.isoformat()]
+
+
+async def test_billing_months_endpoint_refuses_an_end_before_the_start(
+    admin: httpx.AsyncClient,
+) -> None:
+    url = f"{C}/billing-months"
+    r = await admin.get(url, params={"start_date": "2026-12-04", "end_date": "2026-11-04"})
+    cohort = await running_cohort(admin)
+    form = await admin.post(
+        C, json={**_body_of(cohort), "start_date": "2026-12-04", "end_date": "2026-11-04"}
+    )
+    assert form.status_code == 422
+    assert (r.status_code, r.json()["code"]) == (422, form.json()["code"])
+    same = await admin.get(url, params={"start_date": "2026-11-04", "end_date": "2026-11-04"})
+    assert (same.status_code, same.json()) == (200, {"months": 1})
+    assert (await admin.get(url, params={"start_date": "2026-11-04"})).status_code == 422
+
+
+async def test_billing_months_is_a_strict_integer(admin: httpx.AsyncClient) -> None:
+    cohort = await running_cohort(admin)
+    url = f"{C}/{cohort['id']}"
+    for bad in (True, False, "2", 2.5, [2]):
+        r = await admin.patch(url, json={"billing_months": bad})
+        assert r.status_code == 422, (bad, r.text)
+    for bad in (True, "2"):
+        r = await admin.post(C, json={**_body_of(cohort), "billing_months": bad})
+        assert r.status_code == 422, (bad, r.text)
+    assert (await admin.get(url)).json()["billing_months"] is None
+    assert (await admin.patch(url, json={"billing_months": 2})).json()["billing_months"] == 2
+
+
+def _body_of(cohort: dict[str, Any]) -> dict[str, Any]:
+    keys = ("course_id", "branch_id", "room_id", "start_date", "end_date", "weekdays")
+    return {
+        **{k: cohort[k] for k in keys},
+        "start_time": "07:00",
+        "end_time": "08:00",
+        "capacity": 5,
+    }
