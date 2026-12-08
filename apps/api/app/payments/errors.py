@@ -61,3 +61,6 @@ for _check in (
     "cohort_instructor_rate_check",
 ):
     errors.on_constraint(_check, VALIDATION_FAILED)
+EXPORT_TOO_MANY_COHORTS = errors.define(
+    "export_too_many_cohorts", 422, "Too many cohorts for one Excel file"
+)

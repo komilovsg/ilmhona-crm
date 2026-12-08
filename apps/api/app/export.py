@@ -92,6 +92,8 @@ class Sheet[T]:
     rows: Sequence[T]
     # false: a summary sheet whose rows are not table rows (the audit entry leaves it out)
     counted: bool = True
+    # closing rows («Итого») written after `rows`; never counted, never capped
+    footer: Sequence[T] = ()
 
 
 def _write_sheet[T](wb: Any, sheet: Sheet[T]) -> None:
@@ -102,7 +104,7 @@ def _write_sheet[T](wb: Any, sheet: Sheet[T]) -> None:
     columns = sheet.columns
     # write-only mode streams the rows (several times faster than building a cell tree), so the
     # column widths are measured first and set before the first row is written
-    table = [[_cell(c.value(row), c.kind) for c in columns] for row in sheet.rows]
+    table = [[_cell(c.value(row), c.kind) for c in columns] for row in [*sheet.rows, *sheet.footer]]
     widths = [len(c.header) for c in columns]
     for cells in table:
         for i, (value, _) in enumerate(cells):

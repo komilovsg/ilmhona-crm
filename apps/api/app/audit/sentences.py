@@ -176,6 +176,7 @@ TABLES: dict[str, str] = {
     "student": "студенты",
     "payment": "оплаты",
     "debtor": "должники",
+    "payment_by_cohort": "оплаты по потокам",
     "salary": "график выплат",
     "instructor_payout": "выплаты",
     "instructor": "инструкторы",
