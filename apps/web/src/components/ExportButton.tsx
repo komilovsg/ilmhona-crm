@@ -18,10 +18,13 @@ export function ExportButton({
   path,
   params,
   label = "Excel",
+  alwaysLabel = false,
 }: {
   path: string;
   params?: Record<string, string | null | undefined>;
   label?: string;
+  /** keep the text label on a phone too (a second export button next to the first) */
+  alwaysLabel?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
 
@@ -41,7 +44,7 @@ export function ExportButton({
     <>
       <LoadingButton
         aria-label={`${label}: скачать таблицу`}
-        className="hidden md:inline-flex"
+        className={alwaysLabel ? undefined : "hidden md:inline-flex"}
         isLoading={busy}
         startContent={<Icon name="download" size={18} />}
         color="primary" variant="flat"
@@ -49,6 +52,7 @@ export function ExportButton({
       >
         {label}
       </LoadingButton>
+      {!alwaysLabel && (
       <LoadingButton
         isIconOnly
         aria-label={`${label}: скачать таблицу`}
@@ -59,6 +63,7 @@ export function ExportButton({
       >
         <Icon name="download" size={18} />
       </LoadingButton>
+      )}
     </>
   );
 }
