@@ -12,7 +12,7 @@ import { AppModal } from "@/components/AppModal";
 import { ConflictDialog } from "@/components/ConflictDialog";
 import { SelectField } from "@/components/SelectField";
 import { useDonorOptions } from "@/hooks/donors";
-import { useCourses, useInstructors, useRefreshEducation, useRooms } from "@/hooks/education";
+import { useAutoMonths, useCourses, useInstructors, useRefreshEducation, useRooms } from "@/hooks/education";
 import { useBranches, useMe } from "@/hooks/queries";
 import { useFieldErrors } from "@/hooks/useFieldErrors";
 import { useVersionedSave } from "@/hooks/useVersionedSave";
@@ -25,7 +25,7 @@ import { notify } from "@/lib/toast";
 import type { CohortRow, Funding } from "@/lib/types";
 import { LoadingButton } from "@/components/LoadingButton";
 
-const FIELDS = ["instructor_id", "room_id", "start_date", "end_date", "start_time", "end_time", "capacity", "price_month", "donor_ids"];
+const FIELDS = ["instructor_id", "room_id", "start_date", "end_date", "start_time", "end_time", "capacity", "price_month", "billing_months", "donor_ids"];
 
 /** Where a new cohort starts when it is created from a free cell of the room board. */
 export type CohortPreset = { branch_id: string; room_id: string; start_date: string; weekday: number; start_time: string; end_time: string };
@@ -61,6 +61,11 @@ export function CohortFormModal({
   const [endTime, setEndTime] = useState(cohort?.end_time ?? preset?.end_time ?? "11:30");
   const [capacity, setCapacity] = useState(String(cohort?.capacity ?? 15));
   const [price, setPrice] = useState(cohort ? String(Number(cohort.price_month)) : "");
+  // «месяцев к оплате» by hand; empty: the API counts it from the dates
+  const [billing, setBilling] = useState(cohort?.billing_months ? String(cohort.billing_months) : "");
+  const { data: autoMonths } = useAutoMonths(start, end);
+  const billingN = billing === "" ? null : Number(billing);
+  const billingOk = billingN === null || (Number.isInteger(billingN) && billingN >= 1 && billingN <= 36);
   const [funding, setFunding] = useState<Funding>(cohort?.funding ?? "платный");
   const [donorIds, setDonorIds] = useState<string[]>(cohort?.donors.map((d) => d.id).sort() ?? []);
   const { data: donorOptions = [] } = useDonorOptions();
@@ -81,7 +86,7 @@ export function CohortFormModal({
   const cap = Number(capacity);
   const problem = scheduleProblem({ start, end, startTime, endTime, weekdays }) ?? fundingProblem(funding, donorIds);
   const valid =
-    !!courseId && !!branchId && !!roomId && !!start && !!end && !problem && Number.isInteger(cap) && cap >= 1 && cap <= 100 && Number(price || 0) >= 0;
+    !!courseId && !!branchId && !!roomId && !!start && !!end && !problem && Number.isInteger(cap) && cap >= 1 && cap <= 100 && Number(price || 0) >= 0 && billingOk;
 
   const values = {
     instructor_id: instructorId,
@@ -93,6 +98,7 @@ export function CohortFormModal({
     end_time: endTime,
     capacity: cap,
     price_month: free ? "0" : price === "" ? "" : String(Number(price)),
+    billing_months: billingOk ? billingN : null,
     funding,
     donor_ids: withDonors(funding) ? donorIds : [],
   };
@@ -123,6 +129,7 @@ export function CohortFormModal({
       end_time: c.end_time,
       capacity: c.capacity,
       price_month: String(Number(c.price_month)),
+      billing_months: c.billing_months,
       funding: c.funding,
       donor_ids: c.donors.map((d) => d.id).sort(),
     }),
@@ -136,6 +143,7 @@ export function CohortFormModal({
       setEndTime(v.end_time);
       setCapacity(String(v.capacity));
       setPrice(v.price_month);
+      setBilling(v.billing_months ? String(v.billing_months) : "");
       setFunding(v.funding);
       setDonorIds(v.donor_ids);
     },
@@ -151,6 +159,7 @@ export function CohortFormModal({
       end_time: "Время конца",
       capacity: "Мест в потоке",
       price_month: "Цена в месяц",
+      billing_months: "Месяцев к оплате",
       funding: "Финансирование",
       donor_ids: "Доноры",
     },
@@ -158,6 +167,7 @@ export function CohortFormModal({
       instructor_id: (id: string | null) => instructors.find((i) => i.id === id)?.full_name ?? "Без инструктора",
       room_id: (id: string | null) => rooms.find((r) => r.id === id)?.name ?? "—",
       weekdays: (days: number[]) => days.map((d) => WEEKDAYS[d - 1]).join(", ") || "—",
+      billing_months: (n: number | null) => (n === null ? "по датам" : String(n)),
       donor_ids: (ids: string[]) => ids.map((id) => donorOptions.find((d) => d.id === id)?.name ?? "—").join(", ") || "—",
     },
     onSaved: done,
@@ -298,6 +308,18 @@ export function CohortFormModal({
             type="number"
             value={free ? "0" : price}
             {...fe.field("price_month", setPrice)}
+          />
+          <Input
+            description={autoMonths ? `Пусто — считается по датам: ${autoMonths}` : "Пусто — считается по датам"}
+            label="Месяцев к оплате"
+            max={36}
+            min={1}
+            placeholder=" "
+            step={1}
+            type="number"
+            value={billing}
+            {...fe.field("billing_months", setBilling)}
+            {...(billingOk ? {} : { isInvalid: true, errorMessage: "Целое число от 1 до 36" })}
           />
           <SelectField
             isRequired

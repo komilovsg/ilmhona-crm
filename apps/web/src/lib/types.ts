@@ -120,6 +120,11 @@ export type CohortRow = {
   end_time: string;
   capacity: number;
   price_month: string;
+  /** «месяцев к оплате» set by hand (null: counted from the dates) */
+  billing_months: number | null;
+  /** the count from the dates, and the one that counts (`billing_months` when set) */
+  auto_months: number;
+  months: number;
   /** платный | бесплатный | донор | смешанный */
   funding: Funding;
   donors: DonorRef[];

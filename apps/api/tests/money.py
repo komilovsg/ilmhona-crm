@@ -47,8 +47,10 @@ async def running_cohort(
         weeks=weeks,
         **extra,
     )
-    cohort["months"] = cohort_months(
-        date.fromisoformat(cohort["start_date"]), date.fromisoformat(cohort["end_date"])
+    assert cohort["months"] == cohort_months(
+        date.fromisoformat(cohort["start_date"]),
+        date.fromisoformat(cohort["end_date"]),
+        cohort["billing_months"],
     )
     return cohort
 

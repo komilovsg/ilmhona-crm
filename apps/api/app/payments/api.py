@@ -46,6 +46,7 @@ from app.metrics.money import (
     BILLED_PRICE,
     BILLED_SINCE,
     CONFIRMED,
+    MONEY_ROW,
     PENDING,
     ZERO,
     cohort_months,
@@ -418,6 +419,7 @@ def _debtor_select(
             BILLED_PRICE,
             Cohort.start_date,
             Cohort.end_date,
+            Cohort.billing_months,
             Cohort.id,
             Cohort.code,
             Student.id,
@@ -448,7 +450,7 @@ async def _debtors(
     sort: Literal["group", "debt"] = "group",
 ) -> list[dict[str, Any]]:
     rows = (await db.execute(_debtor_select(p, q, branch_id, cohort_id, state))).all()
-    money = await enrollment_money_rows(db, [r[:6] for r in rows])
+    money = await enrollment_money_rows(db, [r[:MONEY_ROW] for r in rows])
     out = [
         {
             "enrollment_id": eid,
@@ -461,10 +463,26 @@ async def _debtors(
             "branch_name": branch,
             "instructor_name": tutor,
             "price_month": price,
-            "months": cohort_months(start, end),
+            "months": cohort_months(start, end, manual),
             **money[eid],
         }
-        for eid, _, _, price, start, end, cid, code, sid, name, phone, course, branch, tutor in rows
+        for (
+            eid,
+            _,
+            _,
+            price,
+            start,
+            end,
+            manual,
+            cid,
+            code,
+            sid,
+            name,
+            phone,
+            course,
+            branch,
+            tutor,
+        ) in rows
         if money[eid]["debt"] > 0
     ]
     last = await latest_followups(db, [r["enrollment_id"] for r in out])
@@ -724,7 +742,7 @@ async def cohort_payments(cohort_id: uuid.UUID, p: View, db: DB) -> dict[str, An
     money = await enrollment_money(db, [(e, cohort) for e in enrollments])
     return {
         "cohort_id": cohort.id,
-        "months": cohort_months(cohort.start_date, cohort.end_date),
+        "months": cohort_months(cohort.start_date, cohort.end_date, cohort.billing_months),
         "price_month": cohort.price_month,
         "enrolled": (await cohort_enrolled(db, [cohort.id]))[cohort.id],
         "payers": (await cohort_payers(db, [cohort.id]))[cohort.id],
@@ -749,7 +767,7 @@ async def enrollment_payments(enrollment_id: uuid.UUID, p: View, db: DB) -> dict
     money = await enrollment_money(db, [(enrollment, cohort)])
     return {
         "enrollment_id": enrollment.id,
-        "months": cohort_months(cohort.start_date, cohort.end_date),
+        "months": cohort_months(cohort.start_date, cohort.end_date, cohort.billing_months),
         "price_month": cohort.price_month,
         "funding": cohort.funding,
         "donor_id": enrollment.donor_id,
@@ -792,7 +810,7 @@ async def enrollment_options(
     last = await _last_discounts(db, [e.id for e, _, _, _ in rows])
     out: list[dict[str, Any]] = []
     for e, c, s, course in rows:
-        months = cohort_months(c.start_date, c.end_date)
+        months = cohort_months(c.start_date, c.end_date, c.billing_months)
         paid = set(money[e.id]["paid_months"])
         full = [m for m, total in sorted(entered[e.id].items()) if month_full(total, c.price_month)]
         out.append(
@@ -882,7 +900,7 @@ async def _enrollment(
 
 
 def _check_month_no(cohort: Cohort, month_no: int) -> None:
-    months = cohort_months(cohort.start_date, cohort.end_date)
+    months = cohort_months(cohort.start_date, cohort.end_date, cohort.billing_months)
     if month_no > months:
         raise DomainError(PAYMENT_MONTH_INVALID, months=months)
 
@@ -1234,7 +1252,8 @@ async def update_payment(
     amount = body.amount if "amount" in sent and body.amount is not None else pay.amount
     percent = body.discount_percent if "discount_percent" in sent else pay.discount_percent
     note = (body.note or None) if "note" in sent else pay.note
-    if "month_no" in sent:
+    # a payment stored for a month past the cohort's count keeps its month; a new one is checked
+    if month_no != pay.month_no:
         _check_month_no(row[2], month_no)
     # the discount follows the cohort's price of today only when the percent is sent
     discount = _discount(row[2], percent) if "discount_percent" in sent else pay.discount_amount

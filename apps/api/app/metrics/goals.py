@@ -6,8 +6,9 @@ days included):
   their cohort inside the period.
 - active_students: students with an active enrollment right now (`student_counts`), no period.
 - collection_rate_month: % of this month's expected payments that are confirmed. Expected = the
-  price of the current month for every enrollment that owes it (`owed_month_numbers`, not expelled,
-  cohort not cancelled); collected = the confirmed part of that month, capped at the price.
+  price of the cohort month that begins in this calendar month for every enrollment that owes it
+  (`calendar_month_no`, not expelled, cohort not cancelled); collected = the confirmed part of
+  that month, capped at the price.
 - income: confirmed payments by payment date inside the period (`income_total`).
 - new_enrollments: enrollments made inside the period (Dushanbe day), cohorts not cancelled.
 - courses_launched: courses whose FIRST cohort (not cancelled) starts inside the period.
@@ -35,10 +36,10 @@ from app.metrics.money import (
     CANCELLED,
     TZ,
     ZERO,
+    calendar_month_no,
     debtor_where,
     enrollment_money_rows,
     income_total,
-    month_index,
     today,
 )
 from app.metrics.reports import Scope, graduate_count, graduate_where
@@ -62,9 +63,9 @@ REACHED, ON_TRACK, BEHIND, OVERDUE = "достигнута", "по график�
 async def collection_month(
     db: AsyncSession, cohort_where: list[ColumnElement[bool]], on: date | None = None
 ) -> tuple[Decimal, Decimal]:
-    """(collected, expected) of the month of `on` (today): expected = the month's price less its
-    confirmed discount for every enrollment that owes it, collected = the confirmed money of it,
-    capped at that."""
+    """(collected, expected) of the calendar month of `on` (today): expected = the price of the
+    cohort month that begins in it, less its confirmed discount, for every enrollment that owes
+    it; collected = the confirmed money of it, capped at that."""
     on = on or today()
     rows = (
         await db.execute(
@@ -75,6 +76,7 @@ async def collection_month(
                 BILLED_PRICE,
                 Cohort.start_date,
                 Cohort.end_date,
+                Cohort.billing_months,
             )
             .select_from(Enrollment)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
@@ -83,10 +85,10 @@ async def collection_month(
     ).all()
     by = await enrollment_money_rows(db, [tuple(r) for r in rows], on)
     expected = collected = ZERO
-    for eid, _, _, price, start, _ in rows:
-        month_no = month_index(on) - month_index(start) + 1
+    for eid, since, _, price, start, end, manual in rows:
+        month_no = calendar_month_no(since, start, end, on, manual)
         info = next((m for m in by[eid]["month_states"] if m["month_no"] == month_no), None)
-        if info is None or not info["started"]:
+        if info is None:
             continue
         owed = max(price - info["confirmed_discount"], ZERO)
         expected += owed

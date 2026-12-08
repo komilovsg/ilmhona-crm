@@ -260,6 +260,7 @@ FIELDS: dict[str, str] = {
     "start_time": "время начала",
     "end_time": "время окончания",
     "price_month": "цена в месяц",
+    "billing_months": "месяцев к оплате",
     "status": "статус",
     "date": "дата",
     "start": "начало",
@@ -350,6 +351,8 @@ def _date(value: str) -> str:
 
 
 def value_text(field: str, value: Any, names: dict[str, str]) -> str:
+    if field == "billing_months" and value is None:
+        return "по датам"
     if value is None or value == "":
         return NONE
     if isinstance(value, bool):

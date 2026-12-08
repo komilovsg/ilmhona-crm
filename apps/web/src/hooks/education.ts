@@ -60,6 +60,17 @@ export function useInstructors(branchId?: string | null) {
   });
 }
 
+/** «Месяцев к оплате» the API counts from the dates (the hint of the cohort form's empty field). */
+export function useAutoMonths(start: string, end: string) {
+  return useQuery({
+    queryKey: ["cohort-billing-months", start, end],
+    enabled: !!start && !!end && start <= end,
+    staleTime: Infinity,
+    queryFn: () => api<{ months: number }>("/api/v1/cohorts/billing-months", { params: { start_date: start, end_date: end } }),
+    select: (d) => d.months,
+  });
+}
+
 export function useEducationSummary() {
   return useQuery({
     queryKey: ["summary"],

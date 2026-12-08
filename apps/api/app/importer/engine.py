@@ -1534,7 +1534,7 @@ class Importer:
                 )
                 continue
             # the work month: the cohort's n-th month; without a usable n, the month of payment
-            periods = cohort_periods(ctx.obj.start_date, ctx.obj.end_date)
+            periods = cohort_periods(ctx.obj.start_date, ctx.obj.end_date, ctx.obj.billing_months)
             n = p.to_int(month_no)
             period = periods[n - 1] if n and 1 <= n <= len(periods) else paid.replace(day=1)
             ref = p.make_ref("INSTRUCTOR_PAYMENTS", pid, cohort_old, person.key, period)
