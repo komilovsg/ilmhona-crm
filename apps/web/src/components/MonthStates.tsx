@@ -37,8 +37,10 @@ export function MonthStates({
   onPick?: (month: number) => void;
 }) {
   if (!states.length) return null;
-  // spelled out: partial months and old-system overpayments («переплата N TJS»)
-  const partial = states.filter((s) => s.extra || (s.state === "частично" && s.started !== false) || Number(s.overpaid ?? 0) > 0);
+  // spelled out: partial months, months covered by a discount alone («бесплатно») and overpayments («переплата N TJS»)
+  const partial = states.filter(
+    (s) => s.extra || (s.state === "частично" && s.started !== false) || Number(s.overpaid ?? 0) > 0 || (s.free && !s.awaiting),
+  );
   const present = new Set(states.map(monthKind));
 
   return (

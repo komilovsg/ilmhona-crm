@@ -324,6 +324,10 @@ class Enrollment(Versioned, Legacy, Base):
     pays_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # marked by hand «не платит» (a «платный» / «смешанный» cohort): owes nothing, no donor
     not_paying: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # a standing discount (1..99 % of the cohort's month price, every month) and its reason;
+    # never with a donor or `not_paying`
+    discount_percent: Mapped[int | None] = mapped_column(SmallInteger)
+    discount_note: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID, ForeignKey("app_user.id", ondelete="SET NULL")
     )

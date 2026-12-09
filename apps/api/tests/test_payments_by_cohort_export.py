@@ -153,7 +153,7 @@ async def test_donor_student_shows_no_debt(admin: httpx.AsyncClient) -> None:
     sheet = (await book(admin))[code(s, "f")]
     r = sheet[1]
     assert r[0] == "Фарходов" and r[3] == "донор Фонд Х"
-    assert all(v == "—" for v in r[4:-5])
+    assert all(v == "—" for v in r[4:-6]) and r[-6] is None  # the months, then «Скидка, %»
     assert dec(r[-3]) == 0 and dec(r[-5]) == 0
 
 

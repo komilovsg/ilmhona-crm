@@ -189,10 +189,14 @@ export type EnrollmentRow = {
   review_reason: string | null;
   /** the donor that pays for the student; null = pays themself (or a free cohort) */
   donor_id: string | null;
-  /** «Не платит»: studies for free in a paid or mixed cohort (no donor); owes nothing */
+  /** «Бесплатно»: studies for free in a paid or mixed cohort (no donor); owes nothing */
   not_paying: boolean;
-  /** moved from a donor or «не платит» to paying themself then: the debt counts from that month */
+  /** moved from a donor or «Бесплатно» to paying themself then: the debt counts from that month */
   pays_from: string | null;
+  /** the standing discount (1–99 %) with its reason, and what a month costs this student */
+  discount_percent: number | null;
+  discount_note: string | null;
+  price_month: string;
   /** hints for the instructor: they added it, and it has no payments, marks or grades */
   created_by_me: boolean;
   deletable: boolean;

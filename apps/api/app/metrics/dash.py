@@ -29,6 +29,7 @@ from app.metrics.goals import _new_enrollments, collection_month, pct
 from app.metrics.money import (
     CONFIRMED,
     COVERED,
+    MONTH_PRICE,
     PENDING,
     TZ,
     ZERO,
@@ -202,7 +203,7 @@ async def overpaid_months(
                 Enrollment.id,
                 Student.full_name,
                 Payment.month_no,
-                (entered - Cohort.price_month).label("over"),
+                (entered - MONTH_PRICE).label("over"),
             )
             .select_from(Payment)
             .join(Enrollment, Enrollment.id == Payment.enrollment_id)
@@ -214,10 +215,11 @@ async def overpaid_months(
                 Cohort.code,
                 Cohort.price_month,
                 Enrollment.id,
+                Enrollment.discount_percent,
                 Student.full_name,
                 Payment.month_no,
             )
-            .having(entered > Cohort.price_month)
+            .having(entered > MONTH_PRICE)
         )
     ).all()
     out: list[dict[str, Any]] = [

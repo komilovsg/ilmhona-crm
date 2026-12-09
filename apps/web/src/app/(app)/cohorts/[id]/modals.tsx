@@ -20,7 +20,9 @@ import { useVersionedSave } from "@/hooks/useVersionedSave";
 import { api } from "@/lib/api";
 import { overToast, wouldExceed } from "@/lib/capacity";
 import { MAX_DATE, MIN_DATE, timeProblem, todayIso } from "@/lib/education";
-import { payerBody, payerOptions, priced } from "@/lib/funding";
+import { DISCOUNT, discountBody, payerBody, payerOptions, priced, type StudentDiscount } from "@/lib/funding";
+import { discountedPrice, studentDiscountText } from "@/lib/payment-month";
+import { StudentDiscountModal } from "@/components/StudentDiscountModal";
 import { can } from "@/lib/permissions";
 import { useSubmit } from "@/lib/submit";
 import { notify } from "@/lib/toast";
@@ -150,12 +152,15 @@ export function EnrollModal({ cohort, onClose }: { cohort: CohortRow; onClose: (
   const [gender, setGender] = useState<string | null>(null);
   const activeDonors = cohort.donors.filter((d) => !d.archived);
   // who pays: the one donor of a donor cohort is the default; a paid or mixed cohort starts with
-  // «платит сам» and offers «не платит» (and the donors of a mixed one)
+  // «платит сам» and offers «со скидкой», «бесплатно» (and the donors of a mixed one)
   const [payer, setPayer] = useState<string | null>(
     cohort.funding === "донор" && activeDonors.length === 1 ? activeDonors[0].id : null,
   );
-  const payers = payerOptions(cohort.funding, activeDonors);
-  const funded = payerBody(payer);
+  // «Со скидкой…» is chosen only together with its percent and reason (the small form)
+  const [discount, setDiscount] = useState<StudentDiscount | null>(null);
+  const [discounting, setDiscounting] = useState(false);
+  const payers = payerOptions(cohort.funding, activeDonors, true);
+  const funded = { ...payerBody(payer), ...(payer === DISCOUNT ? discountBody(payer, discount) : {}) };
   // a running cohort: the day the student really started (lessons before it take no marks)
   const today = todayIso();
   const running = cohort.start_date < today;
@@ -181,7 +186,8 @@ export function EnrollModal({ cohort, onClose }: { cohort: CohortRow; onClose: (
 
   const exceeds = wouldExceed(cohort.fill);
   const newBody = { new_student: { full_name: name, phone: phone.trim() || null, gender } };
-  const fe = useFieldErrors(enroll.error, ["full_name", "phone", "gender", "donor_id", "not_paying", "enrolled_on"]);
+  const fe = useFieldErrors(enroll.error, ["full_name", "phone", "gender", "donor_id", "not_paying", "discount_percent", "discount_note", "enrolled_on"]);
+  const payerField = (["not_paying", "discount_percent", "discount_note"] as const).find((k) => fe.hint(k).errorMessage) ?? "donor_id";
   const submitNew = useSubmit(() => enroll.mutateAsync(newBody), !name.trim());
 
   const modes = [
@@ -227,13 +233,25 @@ export function EnrollModal({ cohort, onClose }: { cohort: CohortRow; onClose: (
             label={cohort.funding === "донор" ? "Донор" : "Кто платит"}
             options={payers}
             value={payer}
-            {...fe.hint(fe.hint("not_paying").errorMessage ? "not_paying" : "donor_id")}
+            {...fe.hint(payerField)}
             onChange={(v) => {
               fe.clear("donor_id");
               fe.clear("not_paying");
-              setPayer(v);
+              fe.clear("discount_percent");
+              fe.clear("discount_note");
+              // the choice lands once the discount form is saved
+              if (v === DISCOUNT) setDiscounting(true);
+              else setPayer(v);
             }}
           />
+        )}
+        {payer === DISCOUNT && discount && (
+          <p className="-mt-2 flex flex-wrap items-center gap-x-3 text-sm text-default-600">
+            {studentDiscountText(discount.percent, discountedPrice(cohort.price_month, discount.percent))}
+            <button className="text-brand-text" type="button" onClick={() => setDiscounting(true)}>
+              Изменить
+            </button>
+          </p>
         )}
         {running && (
           <DateField
@@ -311,6 +329,18 @@ export function EnrollModal({ cohort, onClose }: { cohort: CohortRow; onClose: (
           </p>
         )}
       </div>
+      {discounting && (
+        <StudentDiscountModal
+          initial={discount}
+          price={cohort.price_month}
+          onClose={() => setDiscounting(false)}
+          onSave={(d) => {
+            setDiscount(d);
+            setPayer(DISCOUNT);
+            setDiscounting(false);
+          }}
+        />
+      )}
     </AppModal>
   );
 }

@@ -28,6 +28,7 @@ import { fullDate } from "@/lib/education";
 import { useSubmit } from "@/lib/submit";
 import { notify, notifyError } from "@/lib/toast";
 import type { EnrollmentPayments } from "@/lib/money-types";
+import { studentDiscountText } from "@/lib/payment-month";
 import type { StudentDetail } from "@/lib/types";
 import { lazyModal } from "@/lib/lazy-modal";
 
@@ -52,7 +53,18 @@ function EnrollmentMonths({
   if (money.isPending) return <Bone className="h-5 w-24 rounded-md" />;
   if (!money.data) return <span className="text-default-400">—</span>;
 
-  return <MonthStates legend={legend} states={money.data.month_states} onPick={onPay} />;
+  const discount = studentDiscountText(money.data.discount_percent, money.data.price_month);
+
+  return (
+    <>
+      <MonthStates legend={legend} states={money.data.month_states} onPick={onPay} />
+      {discount && (
+        <div className="mt-1 text-xs text-default-600" title={money.data.discount_note ?? undefined}>
+          {discount}
+        </div>
+      )}
+    </>
+  );
 }
 
 export default function StudentPage() {

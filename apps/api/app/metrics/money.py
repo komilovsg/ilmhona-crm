@@ -19,9 +19,16 @@
   nothing (its price is 0) and is never a debtor, nor in this month's expected money, nor in the
   payment form's choices. After a move from either to paying themself (`pays_from`) the months
   count from that month.
+- Standing discount (`Enrollment.discount_percent`, 1..99): the student's month costs the cohort's
+  price minus that percent (`month_price` / `MONTH_PRICE`), every month; expected, the debt, the
+  payment cap and a payment's own discount all count from that price. Payments stored before the
+  discount was set are not rewritten: a month holding more than the new price is «оплачен» with
+  `overpaid`.
 - Discount: a payment may take `discount_percent` of the month's price off (`discount_amount`,
-  rounded to the cent, half up; one discount per enrollment month). A month is covered by what is
-  paid plus the discount (`COVERED`); income stays the money received, discounts are their own sum.
+  rounded to the cent, half up, never more than what is left of the month; one discount per
+  enrollment month). A month is covered by what is paid plus the discount (`COVERED`); income
+  stays the money received, discounts are their own sum. A month covered by a discount alone (no
+  money) is `free` («Бесплатно»).
 - «Оплатили» (#5) = enrollments with ≥ 1 confirmed payment among the enrolled (not expelled), so
   it can never exceed «записались».
 - Income = confirmed payments; payroll (расходы ЗП, #9) = the sum of instructor payouts, never the
@@ -176,17 +183,37 @@ def debtor_where() -> list[ColumnElement[bool]]:
     ]
 
 
+def discounted(price: Decimal, percent: int | None) -> Decimal:
+    """The month's `price` after a standing discount of `percent` (None: no discount)."""
+    return price - discount_of(price, percent) if percent else price
+
+
+def month_price(e: Enrollment, c: Cohort) -> Decimal:
+    """What one month costs this student: the cohort's price minus the standing discount."""
+    return discounted(c.price_month, e.discount_percent)
+
+
+# `month_price` as SQL (numeric `round` is half away from zero: half up for a price)
+MONTH_PRICE = case(
+    (
+        Enrollment.discount_percent.is_not(None),
+        Cohort.price_month
+        - func.round(Cohort.price_month * Enrollment.discount_percent / literal(100), 2),
+    ),
+    else_=Cohort.price_month,
+)
+
 # what the debt counts from and the price of a month for one enrollment (columns of a MoneyRow):
-# a donor-funded or «не платит» student has no price; after a move to paying themself, months
-# count from then
+# a donor-funded or «Бесплатно» student has no price, a student with a standing discount the
+# discounted one; after a move to paying themself, months count from then
 BILLED_SINCE = func.greatest(Enrollment.enrolled_at, Enrollment.pays_from)
-BILLED_PRICE = case((owes_nothing_clause(), literal(ZERO)), else_=Cohort.price_month)
+BILLED_PRICE = case((owes_nothing_clause(), literal(ZERO)), else_=MONTH_PRICE)
 
 
 def billed(e: Enrollment, c: Cohort) -> tuple[datetime, Decimal]:
     """`BILLED_SINCE` and `BILLED_PRICE` of a loaded enrollment."""
     since = max(e.enrolled_at, e.pays_from) if e.pays_from else e.enrolled_at
-    return since, (ZERO if owes_nothing(e) else c.price_month)
+    return since, (ZERO if owes_nothing(e) else month_price(e, c))
 
 
 async def debt_summary(
@@ -327,7 +354,8 @@ async def enrollment_money_rows(
             if confirmed_m:
                 confirmed[i][m] = money(confirmed_m)
     out: dict[uuid.UUID, dict[str, Any]] = {}
-    for eid, since, status, price, start, end, manual in rows:
+    for eid, since, status, raw_price, start, end, manual in rows:
+        price = money(raw_price)
         # every confirmed payment counts, also one for a month past the cohort's count
         total, off = received[eid], money(sum(confirmed_off[eid].values(), ZERO))
         owed = owed_month_numbers(since, start, end, on, manual)
@@ -410,7 +438,8 @@ def month_info(
     (`confirmed_discount`: of the confirmed payments).
     `awaiting`: «оплачен» only thanks to pending payments: the debt (confirmed only) still counts
     the month, `due_remaining` is what the debt counts for it. `started`: the month has begun.
-    `extra`: a month past the cohort's count that holds a payment («вне графика»)."""
+    `extra`: a month past the cohort's count that holds a payment («вне графика»). `free`: the
+    month is covered by a discount alone, no money («Бесплатно»)."""
     if confirmed is None:
         confirmed = entered - pending
     if month_full(entered, price) or (price <= 0 and entered > 0):
@@ -436,6 +465,7 @@ def month_info(
         # historic overpayments (the old system had no cap): shown, never a negative remaining
         "overpaid": max(entered - price, ZERO) if price > 0 else ZERO,
         "state": state,
+        "free": month_free(state == MONTH_PAID, entered, discount),
     }
 
 
@@ -465,6 +495,11 @@ async def month_sums(
     for eid, month_no, total in rows.all():
         out[eid][month_no] = money(total)
     return out
+
+
+def month_free(paid: bool, entered: Decimal, discount: Decimal) -> bool:
+    """«Бесплатно»: a paid month that holds a discount and no money."""
+    return paid and discount > 0 and entered <= discount
 
 
 def month_full(entered: Decimal, price: Decimal) -> bool:
@@ -786,13 +821,16 @@ __all__ = [
     "cohort_periods",
     "debt_of",
     "discount_of",
+    "discounted",
     "enrollment_money",
     "enrollment_money_rows",
     "expected_months",
     "finance",
     "income_total",
     "instructor_stats",
+    "month_free",
     "month_full",
+    "month_price",
     "month_sums",
     "owed_month_numbers",
     "payment_totals",

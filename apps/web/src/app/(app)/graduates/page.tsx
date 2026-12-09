@@ -37,7 +37,7 @@ const CertDownloadModal = lazyModal(() => import("./CertDownloadModal").then((m)
 const EmploymentFormModal = lazyModal(() => import("./EmploymentFormModal").then((m) => m.EmploymentFormModal));
 
 const PAGE_SIZE = 25;
-// «Не платит» is one more option of the donor filter
+// «Бесплатно» is one more option of the donor filter
 const NOT_PAYING = "not_paying";
 type View = "students" | "courses";
 type Filters = { q: string; branch: string | null; course: string | null; employed: string | null; certificate: string | null; donor: string | null };
@@ -181,7 +181,7 @@ export default function GraduatesPage() {
               )}
               <SelectField filter allLabel="Любой" label="Трудоустроен" options={YES_NO} value={f.employed} onChange={(employed) => set({ ...f, employed })} />
               <SelectField filter allLabel="Любой" label="Сертификат" options={YES_NO} value={f.certificate} onChange={(certificate) => set({ ...f, certificate })} />
-              <SelectField filter allLabel="Все доноры" label="Донор" options={[...donors.map((d) => ({ key: d.id, label: d.name })), { key: NOT_PAYING, label: "Не платит" }]} value={f.donor} onChange={(donor) => set({ ...f, donor })} />
+              <SelectField filter allLabel="Все доноры" label="Донор" options={[...donors.map((d) => ({ key: d.id, label: d.name })), { key: NOT_PAYING, label: "Бесплатно" }]} value={f.donor} onChange={(donor) => set({ ...f, donor })} />
             </FilterDrawer>
           </>
         )}

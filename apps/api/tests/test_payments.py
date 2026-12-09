@@ -274,7 +274,7 @@ async def test_debtors_list_equals_the_debt_math_and_exports(admin: httpx.AsyncC
     assert book.sheetnames == ["По потокам", "Должники"]
     ws = book["Должники"]
     rows = [tuple(c.value for c in row) for row in ws.iter_rows()]
-    assert rows[0][0] == "Студент" and rows[1][0] == "Должник" and rows[1][8] == 600
+    assert rows[0][0] == "Студент" and rows[1][0] == "Должник" and rows[1][9] == 600
     audit = await sql("SELECT diff FROM audit_log WHERE action = 'export' AND entity = 'debtor'")
     assert len(audit) == 1 and audit[0][0]["rows"] == 1  # the debtors only, not the summary sheet
 
@@ -304,11 +304,11 @@ async def test_debtors_export_by_cohort_sums_match_rows_and_list(
     assert [g[0] for g in groups] == sorted(c["code"] for c in (a, b))
     debtors = sheets_["Должники"][1:]
     # debtor rows: by cohort code, then debt desc, then name
-    keys = [(r[2], -r[8], r[0]) for r in debtors]
+    keys = [(r[2], -r[9], r[0]) for r in debtors]
     assert keys == sorted(keys)
     for g in groups:
         mine = [r for r in debtors if r[2] == g[0]]
-        assert g[4] == len(mine) and g[5] == pytest.approx(sum(r[8] for r in mine))
+        assert g[4] == len(mine) and g[5] == pytest.approx(sum(r[9] for r in mine))
     assert total[0] == "Итого"
     assert total[4] == listed["total"] == len(debtors)
     assert total[5] == pytest.approx(float(listed["total_debt"]))

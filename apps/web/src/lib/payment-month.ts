@@ -1,6 +1,7 @@
 // The month of a payment: is it paid, who paid it, who is paying it right now (pure, no imports:
 // unit-tested with node --test). The API rule: a month takes payments (pending + confirmed) up to
-// the cohort's price; `GET /payments/month` tells the form what is entered and who holds the month.
+// the student's month price (the cohort's price minus the student's standing discount);
+// `GET /payments/month` tells the form what is entered and who holds the month.
 
 type Money = string | number;
 
@@ -20,7 +21,13 @@ export type MonthPayment = {
 export type MonthStatus = {
   enrollment_id: string;
   month_no: number;
+  /** The student's month price: the cohort's (`cohort_price`) minus their standing discount. */
   price: Money;
+  cohort_price?: Money;
+  /** The student's standing discount, null without one. */
+  student_discount_percent?: number | null;
+  /** Full by a discount alone, no money («Бесплатно»). */
+  free?: boolean;
   /** The money entered (pending + confirmed); `discount` is what the month's discount takes off. */
   paid: Money;
   discount?: Money;
@@ -55,6 +62,8 @@ export type MonthState = {
   started?: boolean;
   /** A month past the cohort's count that holds a payment («вне графика»): never owed. */
   extra?: boolean;
+  /** «оплачен» by a discount alone, no money: reads «Бесплатно». */
+  free?: boolean;
 };
 
 export type DueMonth = { month_no: number; remaining: Money; awaiting?: boolean };
@@ -164,12 +173,14 @@ export function monthConflictText(error: unknown): string | null {
   return null;
 }
 
-/** «не оплачен» · «частично: 200 из 500 TJS» · «оплачен» · «переплата 200 TJS». */
+/** «не оплачен» · «частично: 200 из 500 TJS» · «оплачен» · «бесплатно» · «переплата 200 TJS». */
 export function monthStateLabel(
-  s: Pick<MonthState, "state" | "paid" | "price" | "overpaid"> & Partial<Pick<MonthState, "awaiting" | "started" | "discount" | "extra">>,
+  s: Pick<MonthState, "state" | "paid" | "price" | "overpaid"> &
+    Partial<Pick<MonthState, "awaiting" | "started" | "discount" | "extra" | "free">>,
 ): string {
   if (s.extra) return `вне графика: ${tjs(s.paid)}`;
   if (s.awaiting) return "ожидает подтверждения";
+  if (s.free && s.state === "оплачен") return "бесплатно";
   if (monthKind(s) === "future") return "не наступил";
   if (Number(s.overpaid ?? 0) > 0) return `переплата ${tjs(s.overpaid ?? 0)}`;
   if (s.state === "частично") return `частично: ${tjs(s.paid).replace(" TJS", "")} из ${tjs(toPay(s))}`;
@@ -191,7 +202,7 @@ export function paidCountLabel(states: Pick<MonthState, "state" | "pending" | "e
 /** The month picker's label: «2-й», «2-й · оплачен», «2-й · частично: 200 из 500 TJS · ожидает». */
 export function monthOptionLabel(
   month: number,
-  state: (Pick<MonthState, "state" | "paid" | "price" | "pending" | "overpaid"> & Pick<Partial<MonthState>, "discount" | "extra">) | undefined,
+  state: (Pick<MonthState, "state" | "paid" | "price" | "pending" | "overpaid"> & Pick<Partial<MonthState>, "discount" | "extra" | "free">) | undefined,
   months?: number,
 ): string {
   if (state?.extra || (months !== undefined && month > months)) return `${month} (вне графика)`;
@@ -233,11 +244,35 @@ export function percentOf(text: string): number | null {
 }
 
 /**
+ * The discount a payment gets, the server's rule: `percent` of the month's price, never more than
+ * what is left of the month (100 % of 800 with 1 entered = 799).
+ */
+export function cappedDiscount(price: Money, remaining: Money, percent: number): number {
+  return Math.min(discountOf(price, percent), Math.max(Number(remaining), 0));
+}
+
+/** «Скидка студента 50 %: 400 TJS/мес» — the standing discount and the month price it leaves; null without one. */
+export function studentDiscountLine(percent: number | null | undefined, price: Money): string | null {
+  return percent ? `Скидка студента ${percent} %: ${tjs(price)}/мес` : null;
+}
+
+/** «Скидка 50 % · 400 TJS/мес» under a student's payer; null without a discount. */
+export function studentDiscountText(percent: number | null | undefined, price: Money): string | null {
+  return percent ? `Скидка ${percent} % · ${tjs(price)}/мес` : null;
+}
+
+/** The student's month price with a standing discount of `percent` (the server's rounding). */
+export function discountedPrice(price: Money, percent: number): number {
+  return Math.round(Number(price) * 100 - discountOf(price, percent) * 100) / 100;
+}
+
+/**
  * The form's live line: «Цена месяца 500 TJS − 100 TJS (20%) = к оплате 400 TJS»; when part of the
- * month is paid already: «Остаток месяца 300 TJS − 100 TJS (20%) = к оплате 200 TJS».
+ * month is paid already: «Остаток месяца 300 TJS − 100 TJS (20%) = к оплате 200 TJS». The discount
+ * is capped at what is left: «Остаток месяца 799 TJS − 799 TJS (100%) = к оплате 0 TJS».
  */
 export function discountLine(price: Money, remaining: Money, percent: number): string {
-  const off = discountOf(price, percent);
+  const off = cappedDiscount(price, remaining, percent);
   const base = Number(remaining) < Number(price) ? `Остаток месяца ${tjs(remaining)}` : `Цена месяца ${tjs(price)}`;
 
   return `${base} − ${tjs(off)} (${percent}%) = к оплате ${tjs(Math.max(Number(remaining) - off, 0))}`;

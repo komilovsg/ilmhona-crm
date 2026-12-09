@@ -52,7 +52,9 @@ export type DebtorRow = {
   cohort_code: string;
   course_name: string;
   branch_name: string;
+  /** The student's month price (after their standing discount `discount_percent`). */
   price_month: Money;
+  discount_percent?: number | null;
   months: number;
   paid: Money;
   paid_months: number[];
@@ -101,7 +103,11 @@ export type EnrollmentOption = {
   cohort_id: string;
   cohort_code: string;
   course_name: string;
+  /** The student's month price (after their standing discount); `cohort_price_month` is the cohort's. */
   price_month: Money;
+  cohort_price_month?: Money;
+  /** The student's standing discount, null without one. */
+  discount_percent?: number | null;
   months: number;
   next_month: number;
   /** Months whose pending + confirmed payments reach the price: they take no more payments. */
@@ -129,7 +135,11 @@ export type CohortPayments = {
 export type EnrollmentPayments = {
   enrollment_id: string;
   months: number;
+  /** The student's month price (after their standing discount); `cohort_price_month` is the cohort's. */
   price_month: Money;
+  cohort_price_month?: Money;
+  discount_percent?: number | null;
+  discount_note?: string | null;
   paid: Money;
   paid_months: number[];
   expected: Money;

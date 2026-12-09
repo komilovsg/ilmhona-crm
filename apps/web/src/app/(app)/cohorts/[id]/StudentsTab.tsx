@@ -22,11 +22,24 @@ import { ReviewChip } from "@/components/ReviewChip";
 import { PersonStatus } from "@/components/StatusChip";
 import { useIsInstructor, useRefreshEducation } from "@/hooks/education";
 import { useCanPay, useSeesPayments } from "@/hooks/money";
-import { api } from "@/lib/api";
+import { api, isApiError } from "@/lib/api";
 import { telHref } from "@/lib/format";
 import { ENROLLMENT_STATUSES, EXPELLED, expelledLast, formatPrice, fullDate, todayIso } from "@/lib/education";
 import type { CohortPayments } from "@/lib/money-types";
-import { NOT_PAYING, NOT_PAYING_LABEL, payerBody, payerKey, priced, studentFunding, withDonors } from "@/lib/funding";
+import {
+  DISCOUNT,
+  DISCOUNT_LABEL,
+  NOT_PAYING,
+  NOT_PAYING_LABEL,
+  discountBody,
+  payerBody,
+  payerKey,
+  priced,
+  studentFunding,
+  withDonors,
+  type StudentDiscount,
+} from "@/lib/funding";
+import { studentDiscountText } from "@/lib/payment-month";
 import { useSubmit } from "@/lib/submit";
 import { notify, notifyError } from "@/lib/toast";
 import type { CohortRow, EnrollmentRow } from "@/lib/types";
@@ -37,6 +50,7 @@ const EnrollModal = lazyModal(() => import("./modals").then((m) => m.EnrollModal
 const NewStudentModal = lazyModal(() => import("@/components/NewStudentModal").then((m) => m.NewStudentModal));
 const EnrollDateModal = lazyModal(() => import("@/components/EnrollDateModal").then((m) => m.EnrollDateModal));
 const BulkEnrollDateModal = lazyModal(() => import("./BulkEnrollDateModal").then((m) => m.BulkEnrollDateModal));
+const StudentDiscountModal = lazyModal(() => import("@/components/StudentDiscountModal").then((m) => m.StudentDiscountModal));
 const PaymentFormModal =lazyModal(() => import("../../payments/PaymentFormModal").then((m) => m.PaymentFormModal));
 
 function StatusMenu({ row, onPick }: { row: EnrollmentRow; onPick: (status: string) => void }) {
@@ -65,8 +79,14 @@ function StatusMenu({ row, onPick }: { row: EnrollmentRow; onPick: (status: stri
 
 const SELF = "__self__";
 
-/** «Платит сам» ↔ «Не платит» ↔ «Донор: X» of one student (a paid cohort: the first two; a mixed
- * one: all; a donor cohort: another donor only). */
+/** A 422 that names form fields: the open form shows the hints itself. */
+function isFieldError(e: unknown): boolean {
+  return isApiError(e) && e.status === 422 && Object.keys(e.fieldErrors ?? {}).length > 0;
+}
+
+/** «Платит сам» ↔ «Со скидкой…» ↔ «Бесплатно» ↔ «Донор: X» of one student (a paid cohort: the first
+ * three; a mixed one: all; a donor cohort: another donor only). «Со скидкой…» stays enabled for a
+ * student who has a discount: it opens the form to change it. */
 function FundingMenu({ row, cohort, onPick }: { row: EnrollmentRow; cohort: CohortRow; onPick: (payer: string | null) => void }) {
   const overlayMotion = useOverlayMotion();
   const menu = useMenu((key: string) => onPick(key === SELF ? null : key));
@@ -74,6 +94,7 @@ function FundingMenu({ row, cohort, onPick }: { row: EnrollmentRow; cohort: Coho
     ...(priced(cohort.funding)
       ? [
           { key: SELF, label: "Платит сам" },
+          { key: DISCOUNT, label: DISCOUNT_LABEL },
           { key: NOT_PAYING, label: NOT_PAYING_LABEL },
         ]
       : []),
@@ -81,16 +102,23 @@ function FundingMenu({ row, cohort, onPick }: { row: EnrollmentRow; cohort: Coho
       ? cohort.donors.filter((d) => !d.archived || d.id === row.donor_id).map((d) => ({ key: d.id, label: `Донор: ${d.name}` }))
       : []),
   ];
-  const label = studentFunding(cohort.funding, row.donor_id, cohort.donors, row.not_paying);
+  const label = studentFunding(cohort.funding, row.donor_id, cohort.donors, row.not_paying, row.discount_percent);
+  const current = payerKey(row.donor_id, row.not_paying, row.discount_percent) ?? SELF;
 
   return (
     <Dropdown {...menu.dropdown} motionProps={overlayMotion} placement="bottom-end">
       <DropdownTrigger>
-        <Button aria-label={`Кто платит: ${row.student_name}`} className="max-w-full" size="sm" variant="light">
+        <Button
+          aria-label={`Кто платит: ${row.student_name} — ${label}`}
+          className="max-w-full"
+          endContent={<Icon name="chevron-right" size={14} className="shrink-0 rotate-90" />}
+          size="sm"
+          variant="flat"
+        >
           <span className="truncate">{label}</span>
         </Button>
       </DropdownTrigger>
-      <DropdownMenu aria-label="Кто платит" disabledKeys={[payerKey(row.donor_id, row.not_paying) ?? SELF]} items={options} onAction={menu.onAction}>
+      <DropdownMenu aria-label="Кто платит" disabledKeys={current === DISCOUNT ? [] : [current]} items={options} onAction={menu.onAction}>
         {(o) => <DropdownItem key={o.key}>{o.label}</DropdownItem>}
       </DropdownMenu>
     </Dropdown>
@@ -103,6 +131,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   const [removing, setRemoving] = useState<EnrollmentRow | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [dating, setDating] = useState<EnrollmentRow | null>(null);
+  const [discounting, setDiscounting] = useState<EnrollmentRow | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulkDating, setBulkDating] = useState(false);
   const seesMoney = useSeesPayments();
@@ -135,18 +164,32 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   });
 
   const setFunding = useMutation({
-    mutationFn: ({ r, payer }: { r: EnrollmentRow; payer: string | null }) =>
-      api(`/api/v1/enrollments/${r.id}/funding`, { method: "PATCH", body: payerBody(payer), version: r.version }),
-    onSuccess: () => {
+    mutationFn: ({ r, payer, discount = null }: { r: EnrollmentRow; payer: string | null; discount?: StudentDiscount | null }) =>
+      api(`/api/v1/enrollments/${r.id}/funding`, {
+        method: "PATCH",
+        body: { ...payerBody(payer), ...discountBody(payer, discount) },
+        version: r.version,
+      }),
+    onSuccess: (_, v) => {
       void refresh();
       void money.refetch();
-      notify("Финансирование изменено");
+      notify(v.payer === DISCOUNT ? "Скидка сохранена" : "Финансирование изменено");
+      setDiscounting(null);
     },
-    onError: (e) => {
+    onError: (e, v) => {
       void refresh();
+      // the discount form shows its own field hints; anything else (a 409: somebody changed it first) closes it
+      if (v.payer === DISCOUNT && isFieldError(e)) return;
+      setDiscounting(null);
       notifyError(e);
     },
   });
+  const pickPayer = (r: EnrollmentRow, payer: string | null) => {
+    if (payer === DISCOUNT) {
+      setFunding.reset();
+      setDiscounting(r);
+    } else setFunding.mutate({ r, payer });
+  };
 
   const clear = useMutation({
     mutationFn: (r: EnrollmentRow) =>
@@ -240,14 +283,24 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   );
   const statusOnly = (r: EnrollmentRow) =>
     canChange ? <StatusMenu row={r} onPick={(s) => setStatus.mutate({ id: r.id, status: s, version: r.version })} /> : <PersonStatus status={r.status} />;
-  // a paid cohort shows who pays only to who may change it (or for a «не платит» student)
+  // a paid cohort shows who pays only to who may change it (or for a «Бесплатно» / discounted student)
   const funding = (r: EnrollmentRow) =>
-    (withDonors(cohort.funding) || (priced(cohort.funding) && (canChange || r.not_paying))) &&
-    (canChange ? (
-      <FundingMenu cohort={cohort} row={r} onPick={(payer) => setFunding.mutate({ r, payer })} />
-    ) : (
-      <span className="text-xs text-default-500">{studentFunding(cohort.funding, r.donor_id, cohort.donors, r.not_paying)}</span>
-    ));
+    (withDonors(cohort.funding) || (priced(cohort.funding) && (canChange || r.not_paying || !!r.discount_percent))) && (
+      <>
+        {canChange ? (
+          <FundingMenu cohort={cohort} row={r} onPick={(payer) => pickPayer(r, payer)} />
+        ) : (
+          <span className="text-xs text-default-500">
+            {studentFunding(cohort.funding, r.donor_id, cohort.donors, r.not_paying, r.discount_percent)}
+          </span>
+        )}
+        {r.discount_percent !== null && (
+          <span className="text-xs text-default-600" title={r.discount_note ?? undefined}>
+            {studentDiscountText(r.discount_percent, r.price_month)}
+          </span>
+        )}
+      </>
+    );
   const free = (r: EnrollmentRow) =>
     r.not_paying && (
       <Chip className="ml-2 shrink-0 align-middle" size="sm" variant="flat">
@@ -315,7 +368,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           {priced(cohort.funding) && cohort.seats.free > 0 && (
             <>
               {" "}
-              · не платят: <b>{cohort.seats.free}</b>
+              · бесплатно: <b>{cohort.seats.free}</b>
             </>
           )}
           {money.data && (
@@ -483,6 +536,17 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
             setBulkDating(false);
             setPicked(new Set());
           }}
+        />
+      )}
+      {discounting && (
+        <StudentDiscountModal
+          error={setFunding.error}
+          initial={discounting.discount_percent ? { percent: discounting.discount_percent, note: discounting.discount_note ?? "" } : null}
+          pending={setFunding.isPending}
+          price={cohort.price_month}
+          studentName={discounting.student_name}
+          onClose={() => setDiscounting(null)}
+          onSave={(discount) => setFunding.mutateAsync({ r: discounting, payer: DISCOUNT, discount })}
         />
       )}
       {paying && <PaymentFormModal enrollmentId={paying} payment={null} onClose={() => setPaying(null)} />}

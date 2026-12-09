@@ -570,7 +570,7 @@ async def test_not_paying_enroll_and_refusals(admin: httpx.AsyncClient) -> None:
         f"{C}/{paid['id']}/enrollments", json={"student_id": str(sid), "not_paying": True}
     )
     assert r.status_code == 201 and r.json()["not_paying"] is True, r.text
-    assert "(не платит)" in await last_sentence("enrollment.create")
+    assert "(бесплатно)" in await last_sentence("enrollment.create")
     # never with a donor
     cohort = await mixed(admin, d, name="M")
     sid = await make_student("Донор и бесплатно")

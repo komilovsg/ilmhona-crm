@@ -32,7 +32,7 @@ import { lazyModal } from "@/lib/lazy-modal";
 const StudentFormModal = lazyModal(() => import("./StudentFormModal").then((m) => m.StudentFormModal));
 
 const PAGE_SIZE = 25;
-// «Не платит» is one more option of the donor filter
+// «Бесплатно» is one more option of the donor filter
 const NOT_PAYING = "not_paying";
 
 function Phone({ value }: { value: string | null }) {
@@ -182,7 +182,7 @@ export default function StudentsPage() {
             allLabel="Все доноры"
             className="w-full md:w-48"
             label="Донор"
-            options={[...donors.map((d) => ({ key: d.id, label: d.name })), { key: NOT_PAYING, label: "Не платит" }]}
+            options={[...donors.map((d) => ({ key: d.id, label: d.name })), { key: NOT_PAYING, label: "Бесплатно" }]}
             value={donor}
             onChange={(d) => {
               setFilters({ donor: d });

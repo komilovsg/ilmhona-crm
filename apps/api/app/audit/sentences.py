@@ -307,7 +307,9 @@ FIELDS: dict[str, str] = {
     "donors": "доноры",
     "donor": "донор",
     "donors_assigned": "студентов передано донору",
-    "not_paying": "не платит",
+    "not_paying": "бесплатно",
+    "discount": "скидка, %",
+    "discount_note": "причина скидки",
     "pays_from": "платит с",
 }
 REFS = {"branch_id", "role_id", "instructor_id", "room_id", "course_id", "user_id", "campaign_id"}
@@ -435,7 +437,25 @@ def _tail(label: str | None) -> str:
     return f" {label}" if label else ""
 
 
-NOT_PAYING = "Не платит"  # `app.donors.funding.NOT_PAYING_LABEL`
+# `app.donors.funding.NOT_PAYING_LABEL`, and what it was called in older entries
+NOT_PAYING = ("Бесплатно", "Не платит")
+
+
+def _standing_discount(diff: dict[str, Any]) -> str:
+    """A student's standing discount in a funding entry: «поставил скидку 50 % (причина: …)»,
+    «изменил скидку с 30 % на 50 %», «убрал скидку», «изменил причину скидки: …»; "" without."""
+    old, new = _pair(diff.get("discount"))
+    reason = _pair(diff.get("discount_note"))[1]
+    why = f" (причина: {reason})" if reason else ""
+    if "discount" not in diff:
+        return f"изменил причину скидки: {reason}" if reason else ""
+    if new is None:
+        return "убрал скидку"
+    if old is None:
+        return f"поставил скидку {new} %{why}"
+    return f"изменил скидку с {old} % на {new} %{why}"
+
+
 MONTHS_GEN = (
     "января", "февраля", "марта", "апреля", "мая", "июня",
     "июля", "августа", "сентября", "октября", "ноября", "декабря",
@@ -594,18 +614,30 @@ def sentence(
         if donor := _pair(e.diff.get("donor"))[1]:
             tail = f" за счёт донора {donor}{tail}"
         elif _pair(e.diff.get("not_paying"))[1]:
-            tail = f" (не платит){tail}"
+            tail = f" (бесплатно){tail}"
+        elif percent := _pair(e.diff.get("discount"))[1]:
+            reason = _pair(e.diff.get("discount_note"))[1]
+            why = f", причина: {reason}" if reason else ""
+            tail = f" (скидка {percent} %{why}){tail}"
         return f"{who}: зачислен студент {student} в поток {cohort}{tail}"
     if a == "enrollment.funding":
         student, cohort = _pieces(lab)
         old, new = _pair(e.diff.get("funding"))
-        if new == NOT_PAYING:
-            return f"{who}: отмечено: {student} в потоке {cohort} учится бесплатно"
-        if old == NOT_PAYING and new == "Платит сам":
+        discount = _standing_discount(e.diff)
+        if "funding" not in e.diff:
+            return f"{who}: {discount or 'изменил скидку'} студенту {student} в потоке {cohort}"
+        also = f"; {discount}" if discount else ""
+        if new in NOT_PAYING:
+            return f"{who}: отмечено: {student} в потоке {cohort} учится бесплатно{also}"
+        if old in NOT_PAYING and new == "Платит сам":
             since = _month_name(_pair(e.diff.get("pays_from"))[1])
             tail = f" с {since}" if since else ""
-            return f"{who}: отмечено: {student} в потоке {cohort} снова платит{tail}"
-        return f"{who}: изменено финансирование студента {student} в потоке {cohort}: {old} → {new}"
+            return f"{who}: отмечено: {student} в потоке {cohort} снова платит{tail}{also}"
+        old = NOT_PAYING[0] if old in NOT_PAYING else old
+        return (
+            f"{who}: изменено финансирование студента {student} в потоке {cohort}: "
+            f"{old} → {new}{also}"
+        )
     if a == "enrollment.date":
         student, cohort = _pieces(lab)
         old, new = (_ddmm(d) for d in _pair(e.diff.get("enrolled_on")))

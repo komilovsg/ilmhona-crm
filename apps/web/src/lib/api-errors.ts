@@ -75,7 +75,7 @@ export const apiErrors: Record<string, string> = {
   discount_reason_required: "Укажите причину скидки в заметке.",
   discount_no_price: "У потока не указана цена: скидку не от чего считать.",
   month_discount_exists: "За месяц {month_no} скидка уже дана: {percent}%.",
-  payment_amount_zero: "Сумма 0 — только при скидке 100%.",
+  payment_amount_zero: "Сумма 0 — только когда скидка покрывает весь остаток месяца.",
   payout_period_invalid: "Поток в этом месяце не идёт.",
   payout_exists: "За этот месяц по этому потоку выплата уже отмечена.",
   lead_converted: "Лид уже записан студентом: его статус не меняется.",
@@ -131,9 +131,13 @@ export const apiErrors: Record<string, string> = {
   donor_in_use: "У донора в этом потоке есть студенты ({count}). Сначала смените им финансирование.",
   funding_has_payers: "В потоке есть студенты, которые платят сами ({count}). Сначала выберите им доноров.",
   payment_donor_funded: "Студент учится за счёт донора: оплаты за него не принимаются.",
-  payment_not_paying: "Студент отмечен «Не платит»: оплаты за него не принимаются.",
-  not_paying_funding: "«Не платит» можно отметить только в платном или смешанном потоке.",
-  not_paying_with_donor: "Студент за счёт донора не может быть отмечен «Не платит».",
+  payment_not_paying: "Студент учится бесплатно: оплаты за него не принимаются.",
+  not_paying_funding: "«Бесплатно» можно отметить только в платном или смешанном потоке.",
+  not_paying_with_donor: "Студент за счёт донора не может быть отмечен «Бесплатно».",
+  enrollment_discount_full: "Скидка 100 % — это «Бесплатно»: выберите «Бесплатно».",
+  enrollment_discount_reason: "Укажите причину скидки.",
+  enrollment_discount_funding: "Скидку можно поставить только в платном или смешанном потоке.",
+  enrollment_discount_payer: "Скидку нельзя поставить студенту за счёт донора или «Бесплатно».",
 };
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -167,7 +171,11 @@ export function fieldText(code: string, ctx?: Record<string, unknown>): string {
     return Number(ctx?.min_length) > 1 ? `Не короче ${num("min_length")} символов` : "Заполните поле";
   if (code === "course_name_has_date") return "Не пишите дату в названии курса — дата видна у потока";
   if (code === "discount_reason_required") return "Укажите причину скидки";
-  if (code === "payment_amount_zero") return "Больше 0 (сумма 0 — только при скидке 100%)";
+  if (code === "payment_amount_zero") return "Больше 0 (сумма 0 — только когда скидка покрывает остаток месяца)";
+  if (code === "enrollment_discount_full") return "100 % — это «Бесплатно»: выберите «Бесплатно»";
+  if (code === "enrollment_discount_reason") return "Укажите причину скидки";
+  if (code === "enrollment_discount_funding") return "Только в платном или смешанном потоке";
+  if (code === "enrollment_discount_payer") return "Нельзя вместе с донором или «Бесплатно»";
   if (code === "discount_no_price") return "У потока нет цены";
   if (code === "donor_required") return "Выберите донора";
   if (code === "enrolled_on_future") return "Не позже сегодняшнего дня";

@@ -25,6 +25,22 @@ NOT_PAYING_FUNDING = errors.define(
 NOT_PAYING_WITH_DONOR = errors.define(
     "not_paying_with_donor", 422, "A student paid for by a donor cannot be marked not paying"
 )
+# a standing discount of one student (`Enrollment.discount_percent`): 1..99 % in a priced cohort,
+# with a reason, never with a donor or «Бесплатно»; 100 % is «Бесплатно» itself
+ENROLLMENT_DISCOUNT_FULL = errors.define(
+    "enrollment_discount_full", 422, "A 100 % discount is a free student: mark them as free"
+)
+ENROLLMENT_DISCOUNT_REASON = errors.define(
+    "enrollment_discount_reason", 422, "A student's discount needs a reason"
+)
+ENROLLMENT_DISCOUNT_FUNDING = errors.define(
+    "enrollment_discount_funding", 422, "Only a student of a paid or mixed cohort gets a discount"
+)
+ENROLLMENT_DISCOUNT_PAYER = errors.define(
+    "enrollment_discount_payer",
+    422,
+    "A student paid for by a donor or studying for free cannot have a discount",
+)
 PAYMENT_NOT_PAYING = errors.define(
     "payment_not_paying", 409, "The student is marked as not paying: no payments are taken"
 )
@@ -35,6 +51,13 @@ PAYMENT_DONOR_FUNDED = errors.define(
 errors.on_constraint("donor_name_key", DONOR_NAME_TAKEN)
 errors.on_constraint("enrollment_cohort_donor_fkey", DONOR_IN_USE)
 errors.on_constraint("enrollment_not_paying_donor_check", NOT_PAYING_WITH_DONOR)
-for _check in ("donor_name_check", "donor_note_check", "cohort_funding_check"):
+errors.on_constraint("enrollment_discount_payer_check", ENROLLMENT_DISCOUNT_PAYER)
+for _check in (
+    "donor_name_check",
+    "donor_note_check",
+    "cohort_funding_check",
+    "enrollment_discount_percent_check",
+    "enrollment_discount_note_check",
+):
     errors.on_constraint(_check, VALIDATION_FAILED)
 errors.on_constraint("cohort_free_price_check", FUNDING_DONORS_INVALID)

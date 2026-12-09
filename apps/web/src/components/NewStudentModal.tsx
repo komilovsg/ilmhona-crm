@@ -57,7 +57,7 @@ export function NewStudentModal({
   const nameRef = useRef<HTMLInputElement>(null);
   const phoneRef = useRef<HTMLInputElement>(null);
   const again = useRef(false);
-  // who pays for the student: «платит сам», «не платит» (a paid or mixed cohort) or one of this
+  // who pays for the student: «платит сам», «бесплатно» (a paid or mixed cohort) or one of this
   // cohort's donors (from its own card); a single donor of a «донор» cohort is set by the server,
   // so the field is not shown then.
   const funding = cohort.data?.funding;

@@ -2,8 +2,8 @@
 
 No money rule lives here: every number is `enrollment_money_rows` (the same call as the debtors
 list and `/payments/by-cohort/{id}`); this module only lays it out. A student who pays nothing
-(donor, «не платит», free cohort) shows «—» in the months and never a debt. Cancelled cohorts are
-left out, as in the debtors list.
+(donor, «Бесплатно», free cohort) shows «—» in the months and never a debt; a month covered by a
+discount alone reads «бесплатно». Cancelled cohorts are left out, as in the debtors list.
 """
 
 import re
@@ -66,6 +66,8 @@ def _month_text(m: dict[str, Any], pays: bool, expelled: bool) -> str:
     if not pays:
         return "—"
     got = m["paid"] + m["discount"]
+    if m["free"] and not m["awaiting"]:
+        return "бесплатно"
     if m["state"] == MONTH_PAID:
         return f"ожидает {_amount(m['pending'])}" if m["awaiting"] else f"оплачен {_amount(got)}"
     if m["state"] == MONTH_PARTIAL:
@@ -119,6 +121,7 @@ def _select(
             Branch.name,
             AppUser.full_name,
             Donor.name,
+            Enrollment.discount_percent,
         )
         .select_from(Enrollment)
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
@@ -149,6 +152,7 @@ def _student_columns(months: int) -> list[Col[dict[str, Any]]]:
         Col("Статус", lambda r: r["status"]),
         Col("Финансирование", lambda r: None if r.get("total") else _funding(r)),
         *[_month_col(n) for n in range(1, months + 1)],
+        Col("Скидка, %", lambda r: r.get("discount_percent"), "int"),
         Col("Должен был", lambda r: r["expected"], "money"),
         Col("Оплачено", lambda r: r["paid"], "money"),
         Col("Долг", lambda r: r["debt"], "money"),
@@ -205,6 +209,7 @@ async def cohort_sheets(
                 "status": status,
                 "pays": price > 0,
                 "donor_name": r[16],
+                "discount_percent": r[17],
                 "not_paying": not_paying,
                 "cohort_funding": funding,
                 "followup": last.get(eid),

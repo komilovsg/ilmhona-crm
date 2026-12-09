@@ -24,6 +24,7 @@ import { formatPrice, MAX_DATE, MIN_DATE, todayIso } from "@/lib/education";
 import { amountText, methodLabel, newKey, PAYMENT_METHODS, validAmount } from "@/lib/money";
 import type { EnrollmentOption, PaymentRow } from "@/lib/money-types";
 import {
+  cappedDiscount,
   defaultMonth,
   discountLine,
   discountOf,
@@ -39,6 +40,7 @@ import {
   partialAmountOk,
   percentOf,
   statusText,
+  studentDiscountLine,
   tjs,
   type MonthStatus,
   whenText,
@@ -198,8 +200,11 @@ export function PaymentFormModal({
   const discountOn = canDiscount && (discountChoice ?? lastPercent !== null);
   const percentText = percentChoice ?? (lastPercent !== null ? String(lastPercent) : "");
   const percent = discountOn ? percentOf(percentText) : null;
-  const discount = percent !== null ? discountOf(price, percent) : 0;
+  // the server's rule: never more than what is left of the month (100 % with 1 TJS entered = the rest)
+  const discount = percent === null ? 0 : creating && st ? cappedDiscount(price, st.remaining, percent) : discountOf(price, percent);
   const left = st ? Math.max(Number(st.remaining) - discount, 0) : 0;
+  // the student's standing discount: the month price above is already the discounted one
+  const standing = studentDiscountLine(st?.student_discount_percent ?? option?.discount_percent, price);
   const amount = creating
     ? st && capped && mode === "full"
       ? amountText(left)
@@ -210,12 +215,11 @@ export function PaymentFormModal({
   const monthOk = option ? monthAllowed(month, option.months, payment?.month_no ?? null) : month !== null && month >= 1;
   const allPaid = creating && !!option && month === null;
   const heldBy = st && !st.full ? st.held_by : null;
-  // a 100 % discount is a payment of 0
-  const zeroOk = discount > 0 && amount.trim() !== "" && Number(amountText(amount)) === 0 && amountText(amount) !== "";
+  // no money is a payment only when the discount covers the rest of the month
+  const zeroOk =
+    discount > 0 && (!creating || !st || left === 0) && amount.trim() !== "" && Number(amountText(amount)) === 0 && amountText(amount) !== "";
   const amountValid = validAmount(amount) || zeroOk;
-  const discountTooBig = creating && !!st && capped && discount > Number(st.remaining);
-  const amountOk =
-    amountValid && !discountTooBig && (!creating || !st || !capped || zeroOk || partialAmountOk(amountText(amount), String(left)));
+  const amountOk = amountValid && (!creating || !st || !capped || zeroOk || partialAmountOk(amountText(amount), String(left)));
   const discountOk = !discountOn || (percent !== null && note.trim() !== "");
   const valid = creating
     ? !!eid && !!option && !!st && !st.full && !heldBy && amountOk && discountOk && dateOk && monthOk
@@ -367,6 +371,7 @@ export function PaymentFormModal({
           </div>
         )}
 
+        {standing && (payment || option) && <p className="text-sm text-default-600">{standing}</p>}
         {allPaid && <Banner tone="default">Все месяцы оплачены</Banner>}
 
         {(payment || (option && !allPaid)) && (
@@ -430,10 +435,7 @@ export function PaymentFormModal({
                 className={option ? "col-span-2" : undefined}
                 description={creating && st && capped && mode === "full" && (Number(st.paid) > 0 || discount > 0) ? "К оплате" : undefined}
                 endContent={<span className="text-xs text-default-500">TJS</span>}
-                errorMessage={
-                  fe.hint("amount").errorMessage ??
-                  (discountTooBig ? "Скидка больше остатка месяца" : creating && st && capped ? `Не больше ${tjs(left)}` : undefined)
-                }
+                errorMessage={fe.hint("amount").errorMessage ?? (creating && st && capped ? `Не больше ${tjs(left)}` : undefined)}
                 inputMode="decimal"
                 isInvalid={(amount !== "" && !amountOk) || fe.hint("amount").isInvalid}
                 isReadOnly={creating && capped && mode === "full"}

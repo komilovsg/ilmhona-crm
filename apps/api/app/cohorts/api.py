@@ -40,6 +40,7 @@ from app.donors.funding import (
     FREE,
     WITH_DONORS,
     change_enrollment_funding,
+    check_discount,
     check_not_paying,
     cohort_donors,
     donor_names,
@@ -85,6 +86,7 @@ from app.metrics.money import (
     cohort_payers,
     debt_summary,
     enrollment_money_rows,
+    month_price,
 )
 from app.metrics.stale import DAYS, warning_clause, warnings_for
 from app.models import (
@@ -223,6 +225,11 @@ class LessonMove(Strict):
     room_id: uuid.UUID | None = None
 
 
+# 100 is refused by `check_discount` with a hint to choose «Бесплатно»; 0 = no discount
+DiscountPercent = Annotated[int, Field(ge=0, le=100)]
+DiscountNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+
+
 class NewStudent(Strict):
     full_name: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
@@ -236,8 +243,11 @@ class EnrollIn(Strict):
     new_student: NewStudent | None = None
     # «за счёт донора»: one of the cohort's donors (a «донор» cohort with one donor sets it itself)
     donor_id: uuid.UUID | None = None
-    # «не платит»: studies for free in a «платный» / «смешанный» cohort, chosen by hand
+    # «Бесплатно»: studies for free in a «платный» / «смешанный» cohort, chosen by hand
     not_paying: bool = False
+    # «Со скидкой»: a standing discount of the student's month price, with its reason
+    discount_percent: DiscountPercent | None = None
+    discount_note: DiscountNote | None = None
     # a student who joins a running cohort: the day they actually started (cohort start .. today)
     enrolled_on: Day | None = None
 
@@ -262,11 +272,15 @@ class EnrollmentReview(Strict):
 
 
 class EnrollmentFunding(Strict):
-    """`donor_id` null = the student pays themself (a «смешанный» cohort only); `not_paying` =
-    nobody pays («не платит», a «платный» / «смешанный» cohort, never with a donor)."""
+    """The whole of who pays: `donor_id` null = the student pays themself (a «смешанный» cohort
+    only); `not_paying` = nobody pays («Бесплатно», a «платный» / «смешанный» cohort, never with
+    a donor); `discount_percent` (1..99, with `discount_note`) = pays themself with a standing
+    discount, null / 0 = no discount (a request without it removes the discount)."""
 
     donor_id: uuid.UUID | None
     not_paying: bool = False
+    discount_percent: DiscountPercent | None = None
+    discount_note: DiscountNote | None = None
 
 
 class EnrollmentStatus(Strict):
@@ -1139,7 +1153,7 @@ async def cancel_lesson(lesson_id: uuid.UUID, p: Change, db: DB) -> dict[str, An
 
 
 def _enrollment_out(
-    e: Enrollment, s: Student, me: uuid.UUID | None = None, records: bool = True
+    e: Enrollment, s: Student, c: Cohort, me: uuid.UUID | None = None, records: bool = True
 ) -> dict[str, Any]:
     """`created_by_me` / `deletable` are hints for the instructor's UI: their own row, still
     active, with no payments, marks, grades or job. The DELETE endpoint decides again."""
@@ -1158,10 +1172,14 @@ def _enrollment_out(
         "needs_review": e.needs_review,
         "review_reason": e.review_reason,
         # None: pays themself (or a free cohort) unless `not_paying`; `pays_from`: moved from a
-        # donor or «не платит» to paying then
+        # donor or «Бесплатно» to paying then
         "donor_id": e.donor_id,
         "not_paying": e.not_paying,
         "pays_from": e.pays_from,
+        # the standing discount and what a month costs this student with it
+        "discount_percent": e.discount_percent,
+        "discount_note": e.discount_note,
+        "price_month": month_price(e, c),
         "created_by_me": mine,
         "deletable": mine and not records and e.status == ENROLLED,
     }
@@ -1181,7 +1199,7 @@ async def list_enrollments(cohort_id: uuid.UUID, p: View, db: DB) -> list[dict[s
     cohort = await _load(db, p, cohort_id)
     rows = (await db.execute(_enrollment_select(cohort.id))).all()
     busy = await _with_records(db, [e.id for e, _ in rows])
-    return [_enrollment_out(e, s, p.id, e.id in busy) for e, s in rows]
+    return [_enrollment_out(e, s, cohort, p.id, e.id in busy) for e, s in rows]
 
 
 async def _with_records(db: AsyncSession, ids: list[uuid.UUID]) -> set[uuid.UUID]:
@@ -1202,6 +1220,7 @@ ENROLLMENT_COLUMNS: list[Col[dict[str, Any]]] = [
     Col("Телефон", lambda r: r["phone"]),
     Col("Статус", lambda r: r["status"]),
     Col("Финансирование", lambda r: r["funding_label"]),
+    Col("Скидка, %", lambda r: r["discount_percent"], "int"),
     Col("Зачислен", lambda r: r["enrolled_at"], "date"),
 ]
 
@@ -1221,7 +1240,7 @@ async def export_enrollments(cohort_id: uuid.UUID, p: View, db: DB) -> Response:
         columns=ENROLLMENT_COLUMNS,
         rows=[
             {
-                **_enrollment_out(e, s),
+                **_enrollment_out(e, s, cohort),
                 "funding_label": funding_label(
                     cohort.funding, names.get(e.donor_id) if e.donor_id else None, e.not_paying
                 ),
@@ -1266,6 +1285,11 @@ async def enroll_into(
     )
     donor_id = await enrollment_donor(db, cohort, body.donor_id)
     check_not_paying(cohort, donor_id, body.not_paying)
+    percent, discount_note = check_discount(
+        cohort, donor_id, body.not_paying, body.discount_percent, body.discount_note
+    )
+    if percent is not None and is_instructor(p):  # money is not the instructor's to decide
+        raise DomainError(FORBIDDEN, section="cohorts", level="change")
     if body.new_student is not None:
         student = Student(
             full_name=body.new_student.full_name,
@@ -1301,6 +1325,8 @@ async def enroll_into(
         created_by=p.id,
         donor_id=donor_id,
         not_paying=body.not_paying,
+        discount_percent=percent,
+        discount_note=discount_note,
     )
     if enrolled_on is not None and enrolled_on < st.today():
         enrollment.enrolled_at = local_dt(max(enrolled_on, cohort.start_date), time(0, 0))
@@ -1320,10 +1346,18 @@ async def enroll_into(
             **({"over_capacity": [None, over]} if over else {}),
             **({"donor": [None, donor]} if donor else {}),
             **({"not_paying": [None, True]} if body.not_paying else {}),
+            **(
+                {"discount": [None, percent], "discount_note": [None, discount_note]}
+                if percent is not None
+                else {}
+            ),
         },
         branch_id=cohort.branch_id,
     )
-    return {**_enrollment_out(enrollment, student, p.id, records=False), "over_capacity": over}
+    return {
+        **_enrollment_out(enrollment, student, cohort, p.id, records=False),
+        "over_capacity": over,
+    }
 
 
 async def _enrollment(
@@ -1354,7 +1388,7 @@ async def set_enrollment_status(
         enrollment,
         version,
         "enrollment",
-        lambda: _enrollment_out(enrollment, student),
+        lambda: _enrollment_out(enrollment, student, cohort),
         changes=body.model_dump(exclude_unset=True),
     )
     if body.status == "активный" and cohort.status in (st.CANCELLED, st.DONE):
@@ -1381,28 +1415,38 @@ async def set_enrollment_status(
         {"status": [before, body.status], "cohort": [None, cohort.code]},
         branch_id=cohort.branch_id,
     )
-    return _enrollment_out(enrollment, student)
+    return _enrollment_out(enrollment, student, cohort)
 
 
 @router.patch("/enrollments/{enrollment_id}/funding")
 async def set_enrollment_funding(
     enrollment_id: uuid.UUID, body: EnrollmentFunding, version: Version, p: Change, db: DB
 ) -> dict[str, Any]:
-    """«Платит сам» ↔ «за счёт донора X» ↔ «не платит» (rules in `app.donors.funding`). Moving
-    to paying themself starts the debt from this month (`pays_from`)."""
+    """«Платит сам» ↔ «Со скидкой» ↔ «за счёт донора X» ↔ «Бесплатно» (rules in
+    `app.donors.funding`). Moving to paying themself starts the debt from this month
+    (`pays_from`)."""
     enrollment, student, cohort = await _enrollment(db, p, enrollment_id)
     await check_version(
         db,
         enrollment,
         version,
         "enrollment",
-        lambda: _enrollment_out(enrollment, student),
-        changes=body.model_dump(exclude_unset=True),
+        lambda: _enrollment_out(enrollment, student, cohort),
+        # every field: a request without the discount removes it, so it is a change too
+        changes=body.model_dump(),
     )
     started = enrollment.pays_from
-    diff = await change_enrollment_funding(db, cohort, enrollment, body.donor_id, body.not_paying)
+    diff = await change_enrollment_funding(
+        db,
+        cohort,
+        enrollment,
+        body.donor_id,
+        body.not_paying,
+        body.discount_percent,
+        body.discount_note,
+    )
     if diff is None:
-        return _enrollment_out(enrollment, student)
+        return _enrollment_out(enrollment, student, cohort)
     if enrollment.pays_from != started and enrollment.pays_from is not None:
         diff["pays_from"] = [None, enrollment.pays_from.astimezone(st.TZ).strftime("%Y-%m")]
     await record(
@@ -1414,7 +1458,7 @@ async def set_enrollment_funding(
         {**diff, "cohort": [None, cohort.code]},
         branch_id=cohort.branch_id,
     )
-    return _enrollment_out(enrollment, student)
+    return _enrollment_out(enrollment, student, cohort)
 
 
 @router.patch("/enrollments/{enrollment_id}/review")
@@ -1428,7 +1472,7 @@ async def set_enrollment_review(
         enrollment,
         version,
         "enrollment",
-        lambda: _enrollment_out(enrollment, student),
+        lambda: _enrollment_out(enrollment, student, cohort),
         changes=body.model_dump(exclude_unset=True),
     )
     before = enrollment.needs_review
@@ -1445,7 +1489,7 @@ async def set_enrollment_review(
         {"needs_review": [before, body.needs_review], "cohort": [None, cohort.code]},
         branch_id=cohort.branch_id,
     )
-    return _enrollment_out(enrollment, student)
+    return _enrollment_out(enrollment, student, cohort)
 
 
 # ---- enrollment date ---------------------------------------------------------------------
@@ -1526,13 +1570,13 @@ async def set_enrollment_date(
         enrollment,
         version,
         "enrollment",
-        lambda: _enrollment_out(enrollment, student),
+        lambda: _enrollment_out(enrollment, student, cohort),
         changes=body.model_dump(mode="json"),
     )
     day = _new_enrolled_on(cohort, body.enrolled_on)
     before = _enrolled_day(enrollment)
     if day == before:
-        return {**_enrollment_out(enrollment, student, p.id), "debt": None}
+        return {**_enrollment_out(enrollment, student, cohort, p.id), "debt": None}
     if day > before and (first := await _first_mark_before(db, enrollment, day)):
         raise DomainError(ENROLLED_ON_HAS_MARKS, first_mark=first).for_field(
             "enrolled_on", "enrolled_on_has_marks"
@@ -1550,7 +1594,10 @@ async def set_enrollment_date(
         branch_id=cohort.branch_id,
     )
     busy = await _with_records(db, [enrollment.id])
-    return {**_enrollment_out(enrollment, student, p.id, enrollment.id in busy), "debt": debt}
+    return {
+        **_enrollment_out(enrollment, student, cohort, p.id, enrollment.id in busy),
+        "debt": debt,
+    }
 
 
 @router.post("/cohorts/{cohort_id}/enrollments/enrolled-date")

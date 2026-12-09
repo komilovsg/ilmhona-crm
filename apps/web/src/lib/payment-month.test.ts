@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  cappedDiscount,
   debtLines,
   defaultMonth,
   discountLine,
   discountOf,
   discountText,
+  discountedPrice,
   dueText,
   holdText,
   monthConflictText,
@@ -20,6 +22,8 @@ import {
   paidText,
   partialAmountOk,
   percentOf,
+  studentDiscountLine,
+  studentDiscountText,
   whenText,
 } from "./payment-month.ts";
 
@@ -152,6 +156,42 @@ test("the live line shows the price, the discount and what is left to pay", () =
   assert.equal(discountLine("500.00", "500.00", 20), "Цена месяца 500 TJS − 100 TJS (20%) = к оплате 400 TJS");
   assert.equal(discountLine("500.00", "500.00", 100), "Цена месяца 500 TJS − 500 TJS (100%) = к оплате 0 TJS");
   assert.equal(discountLine("500.00", "300.00", 20), "Остаток месяца 300 TJS − 100 TJS (20%) = к оплате 200 TJS");
+});
+
+test("a payment's discount never takes more than what is left of the month", () => {
+  // price 800, 1 TJS entered, 100 %: the discount is the 799 left, nothing to pay
+  assert.equal(cappedDiscount("800.00", "799.00", 100), 799);
+  assert.equal(discountLine("800.00", "799.00", 100), "Остаток месяца 799 TJS − 799 TJS (100%) = к оплате 0 TJS");
+  assert.equal(cappedDiscount("800.00", "800.00", 100), 800);
+  assert.equal(cappedDiscount("800.00", "800.00", 50), 400);
+  assert.equal(cappedDiscount("800.00", "300.00", 50), 300);
+  assert.equal(cappedDiscount("800.00", "0.00", 50), 0);
+  assert.equal(cappedDiscount("800.00", "-5", 50), 0);
+});
+
+test("a student's standing discount: the month price it leaves and how it reads", () => {
+  assert.equal(discountedPrice("800.00", 50), 400);
+  assert.equal(discountedPrice("1000.00", 33), 670);
+  assert.equal(discountedPrice("333.33", 33), 223.33); // 109.9989 -> 110.00 off
+  assert.equal(discountedPrice("0.50", 1), 0.49); // 0.005 -> 0.01 off
+  assert.equal(studentDiscountLine(50, "400.00"), "Скидка студента 50 %: 400 TJS/мес");
+  assert.equal(studentDiscountLine(null, "800.00"), null);
+  assert.equal(studentDiscountLine(undefined, "800.00"), null);
+  assert.equal(studentDiscountText(50, "400.00"), "Скидка 50 % · 400 TJS/мес");
+  assert.equal(studentDiscountText(33, "223.33"), "Скидка 33 % · 223,33 TJS/мес");
+  assert.equal(studentDiscountText(null, "800.00"), null);
+});
+
+test("a month covered by a discount alone reads «бесплатно»", () => {
+  const free = { state: "оплачен" as const, paid: "0.00", price: "800.00", pending: "0.00", discount: "800.00", free: true };
+
+  assert.equal(monthStateLabel(free), "бесплатно");
+  assert.equal(monthKind(free), "paid");
+  assert.equal(monthOptionLabel(2, free), "2-й · бесплатно");
+  // still waiting for the confirmation: that comes first
+  assert.equal(monthStateLabel({ ...free, awaiting: true }), "ожидает подтверждения");
+  // money in the month: the usual «оплачен»
+  assert.equal(monthStateLabel({ state: "оплачен", paid: "1.00", price: "800.00", discount: "799.00", free: false }), "оплачен");
 });
 
 test("a month with a discount is measured against the discounted price", () => {
