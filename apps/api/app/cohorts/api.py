@@ -1346,9 +1346,14 @@ async def _enrollment(
 
 @router.patch("/enrollments/{enrollment_id}")
 async def set_enrollment_status(
-    enrollment_id: uuid.UUID, body: EnrollmentStatus, version: Version, p: Change, db: DB
+    enrollment_id: uuid.UUID, body: EnrollmentStatus, version: Version, p: Enroller, db: DB
 ) -> dict[str, Any]:
     enrollment, student, cohort = await _enrollment(db, p, enrollment_id)
+    # an instructor (own cohort, checked above) only expels an active student; any other
+    # status change stays with the manager
+    expels = body.status == ENROLLMENT_STATUSES[3] and enrollment.status == ENROLLED
+    if is_instructor(p) and not expels:
+        raise DomainError(FORBIDDEN, section="cohorts", level="change")
     await check_version(
         db,
         enrollment,

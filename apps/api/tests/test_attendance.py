@@ -417,7 +417,7 @@ async def test_bug_24_instructor_adds_new_students_to_own_cohort_and_removes_onl
     eid = added["id"]
     for r in (
         await ins.patch(
-            f"{E}/{eid}", json={"status": "отчислен"}, headers={"X-Record-Version": "1"}
+            f"{E}/{eid}", json={"status": "выпускник"}, headers={"X-Record-Version": "1"}
         ),
         await ins.patch(
             f"{E}/{eid}/review", json={"needs_review": True}, headers={"X-Record-Version": "1"}

@@ -101,6 +101,8 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   const refresh = useRefreshEducation();
   const [enrolling, setEnrolling] = useState(false);
   const [removing, setRemoving] = useState<EnrollmentRow | null>(null);
+  // an instructor expels an active student of their cohort the row of which they may not delete
+  const [expelling, setExpelling] = useState<EnrollmentRow | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [dating, setDating] = useState<EnrollmentRow | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -295,10 +297,17 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       </Button>
     );
   const trash = (r: EnrollmentRow) =>
-    (canChange || (instructor && r.deletable)) && (
+    (canChange || (instructor && r.deletable)) ? (
       <Button isIconOnly aria-label={`${instructor ? "Удалить" : "Убрать"}: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => setRemoving(r)}>
         <Icon name="trash" size={16} />
       </Button>
+    ) : (
+      instructor &&
+      r.status === ENROLLMENT_STATUSES[0] && (
+        <Button isIconOnly aria-label={`Отчислить: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => setExpelling(r)}>
+          <Icon name="trash" size={16} />
+        </Button>
+      )
     );
 
   return (
@@ -505,6 +514,24 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           {instructor
             ? `${removing.student_name} будет удалён из потока ${cohort.code}. Если он больше нигде не учится, его карточка тоже удалится.`
             : `${removing.student_name} будет убран из потока ${cohort.code}. Сам студент останется в списке студентов.`}
+        </ConfirmModal>
+      )}
+      {expelling && (
+        <ConfirmModal
+          confirmLabel="Отчислить"
+          danger
+          isLoading={setStatus.isPending}
+          isOpen
+          title="Отчислить студента"
+          onClose={() => setExpelling(null)}
+          onConfirm={() =>
+            setStatus.mutate(
+              { id: expelling.id, status: EXPELLED, version: expelling.version },
+              { onSettled: () => setExpelling(null) },
+            )
+          }
+        >
+          {`${expelling.student_name} будет отчислен из потока ${cohort.code}. Оплаты, отметки и оценки сохранятся; вернуть студента может только менеджер.`}
         </ConfirmModal>
       )}
     </>
