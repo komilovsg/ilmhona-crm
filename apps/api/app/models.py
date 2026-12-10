@@ -327,6 +327,13 @@ class Enrollment(Versioned, Legacy, Base):
     created_by: Mapped[UUID | None] = mapped_column(
         PG_UUID, ForeignKey("app_user.id", ondelete="SET NULL")
     )
+    # an instructor's expel of a debtor waits for a manager: requested / who / rejected + why
+    expel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expel_requested_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID, ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    expel_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expel_reject_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class Attendance(Base):

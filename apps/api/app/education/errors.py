@@ -92,3 +92,10 @@ for _check in (
     "lesson_duration_check",
 ):
     errors.on_constraint(_check, VALIDATION_FAILED)
+
+EXPEL_ALREADY_REQUESTED = errors.define(
+    "expel_already_requested", 409, "The expel is already waiting for a manager"
+)
+EXPEL_NOT_REQUESTED = errors.define(
+    "expel_not_requested", 409, "There is no expel request for this student"
+)

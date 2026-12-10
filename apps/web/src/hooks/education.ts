@@ -1,12 +1,13 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useMe } from "./queries";
 
 import { api } from "@/lib/api";
+import { notify, notifyError } from "@/lib/toast";
 import { can } from "@/lib/permissions";
-import type { Course, EducationSummary, Room } from "@/lib/types";
+import type { Course, EducationSummary, ExpelRequest, Room } from "@/lib/types";
 
 export type InstructorOption = { id: string; full_name: string; branch_id: string | null };
 
@@ -88,6 +89,7 @@ const EDUCATION_KEYS = [
   "cohort",
   "lessons",
   "enrollments",
+  "expel-requests",
   "students",
   "student",
 ];
@@ -100,4 +102,46 @@ export function useRefreshEducation() {
     queryClient.invalidateQueries({
       predicate: (q) => EDUCATION_KEYS.includes(String(q.queryKey[0])),
     });
+}
+
+/** Expels that instructors asked for and a manager has not answered yet (cohorts change only). */
+export function useExpelRequests() {
+  const allowed = useCanChange("cohorts");
+
+  return useQuery({
+    queryKey: ["expel-requests"],
+    queryFn: () => api<ExpelRequest[]>("/api/v1/enrollments/expel-requests"),
+    enabled: allowed,
+  });
+}
+
+/** A manager's answer to an expel request: approve, or reject with an optional reason. */
+export function useExpelDecision() {
+  const refresh = useRefreshEducation();
+  const done = (text: string) => () => {
+    void refresh();
+    notify(text);
+  };
+  const failed = (e: unknown) => {
+    void refresh(); // a 409 means it was answered meanwhile: show what is there now
+    notifyError(e);
+  };
+  const approve = useMutation({
+    mutationFn: ({ id, version }: { id: string; version: number }) =>
+      api(`/api/v1/enrollments/${id}/expel-request/approve`, { method: "POST", version }),
+    onSuccess: done("Студент отчислен"),
+    onError: failed,
+  });
+  const reject = useMutation({
+    mutationFn: ({ id, version, reason }: { id: string; version: number; reason: string }) =>
+      api(`/api/v1/enrollments/${id}/expel-request/reject`, {
+        method: "POST",
+        body: { reason: reason.trim() || null },
+        version,
+      }),
+    onSuccess: done("Отчисление отклонено"),
+    onError: failed,
+  });
+
+  return { approve, reject };
 }

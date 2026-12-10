@@ -52,6 +52,8 @@ export const apiErrors: Record<string, string> = {
   room_busy: "Аудитория занята потоком {cohort}: {date}, {start}–{end}.",
   instructor_busy: "Инструктор в это время ведёт урок: поток {cohort}, {date}, {start}–{end}.",
   already_enrolled: "Студент уже зачислен в этот поток.",
+  expel_already_requested: "Запрос на отчисление уже отправлен менеджеру.",
+  expel_not_requested: "Запроса на отчисление нет: его уже обработали.",
   cohort_closed: "Поток завершён или отменён, изменить его нельзя.",
   cohort_not_cancelled: "Поток не отменён.",
   cohort_not_active: "Завершить можно только активный поток.",

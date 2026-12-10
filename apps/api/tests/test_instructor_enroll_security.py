@@ -217,6 +217,7 @@ async def test_instructor_expels_any_active_student_of_own_cohort_only(
     r = await admin.post(f"{C}/{cohort['id']}/enrollments", json=NEW)
     assert r.status_code == 201, r.text
     eid = r.json()["id"]
+    await sql("UPDATE enrollment SET not_paying = true WHERE id = :i", i=eid)  # owes nothing
     listed = (await ins.get(f"{C}/{cohort['id']}/enrollments")).json()
     assert [x["deletable"] for x in listed] == [False]
     for status in ("выпускник", "завершил"):

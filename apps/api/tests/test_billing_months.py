@@ -292,7 +292,7 @@ async def test_a_stored_payment_above_the_new_count_still_computes(
 
 async def test_migration_0041_up_down_up_and_single_head() -> None:
     cfg = Config("alembic.ini")
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0041"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["0042"]
     name = f"{TEST_DB}_mig_bm"
     url = SERVER_URL.set(database=name)
     server = create_async_engine(SERVER_URL.set(database="postgres"), isolation_level="AUTOCOMMIT")
