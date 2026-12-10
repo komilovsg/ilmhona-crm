@@ -416,8 +416,9 @@ async def test_bug_24_instructor_cannot_enroll_existing_or_edit_students(
         await ins.post(f"{C}/{cohort['id']}/enrollments", json={"student_id": str(student)})
     )
     # a new student into their own cohort is allowed since 2026-11-13 (test_attendance.py)
+    # expelling is allowed since 2026-12-09 (test_instructor_enroll_security.py)
     await forbidden(
-        await ins.patch(f"/api/v1/enrollments/{enrollment['id']}", json={"status": "отчислен"})
+        await ins.patch(f"/api/v1/enrollments/{enrollment['id']}", json={"status": "выпускник"})
     )
     r = await ins.delete(f"/api/v1/enrollments/{enrollment['id']}")  # a manager added it
     assert (r.status_code, r.json()["code"]) == (403, "enrollment_not_yours")

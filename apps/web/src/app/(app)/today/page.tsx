@@ -8,6 +8,7 @@ import { Icon } from "@/components/Icon";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState, QueryState } from "@/components/QueryState";
 import { Bone } from "@/components/Skeletons";
+import { ExpelRequestsPanel } from "@/components/ExpelRequestsPanel";
 import { UnfilledPanel } from "@/components/UnfilledPanel";
 import { ExportButton } from "@/components/ExportButton";
 import { InstructorToday } from "@/components/today/InstructorToday";
@@ -101,6 +102,7 @@ function StaffToday() {
         }
       </QueryState>
 
+      <ExpelRequestsPanel />
       <UnfilledPanel />
     </>
   );

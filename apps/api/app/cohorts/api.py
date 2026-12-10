@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.audit.log import diff_of, record
 from app.auth.deps import Principal, require, require_csrf_header
@@ -57,6 +58,8 @@ from app.education.errors import (
     ENROLLED_ON_HAS_MARKS,
     ENROLLMENT_HAS_RECORDS,
     ENROLLMENT_NOT_YOURS,
+    EXPEL_ALREADY_REQUESTED,
+    EXPEL_NOT_REQUESTED,
     FINISH_CHANGED,
     INSTRUCTOR_INVALID,
     LESSON_CANCELLED,
@@ -78,6 +81,7 @@ from app.leads.hygiene import ManualPhone
 from app.metrics import cohort_enrolled, cohort_fill, has_marks, over_capacity_of
 from app.metrics.donors import cohort_funding_counts
 from app.metrics.money import (
+    ZERO,
     auto_months,
     billed,
     cohort_income,
@@ -123,6 +127,7 @@ DonorIds = Annotated[list[uuid.UUID], Field(max_length=20)]
 WEEKDAY_NAMES = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 ENROLLMENT_STATUSES = ("активный", "завершил", "выпускник", "отчислен")
 ENROLLED = ENROLLMENT_STATUSES[0]
+EXPELLED = ENROLLMENT_STATUSES[3]
 
 
 def window_problem(start: time, end: time) -> str | None:
@@ -271,6 +276,10 @@ class EnrollmentFunding(Strict):
 
 class EnrollmentStatus(Strict):
     status: Annotated[str, StringConstraints(pattern=r"^(активный|завершил|выпускник|отчислен)$")]
+
+
+class ExpelReject(Strict):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
 def _hm(t: time) -> str:
@@ -1139,10 +1148,15 @@ async def cancel_lesson(lesson_id: uuid.UUID, p: Change, db: DB) -> dict[str, An
 
 
 def _enrollment_out(
-    e: Enrollment, s: Student, me: uuid.UUID | None = None, records: bool = True
+    e: Enrollment,
+    s: Student,
+    me: uuid.UUID | None = None,
+    records: bool = True,
+    debt: Decimal | None = None,
 ) -> dict[str, Any]:
     """`created_by_me` / `deletable` are hints for the instructor's UI: their own row, still
-    active, with no payments, marks, grades or job. The DELETE endpoint decides again."""
+    active, with no payments, marks, grades or job. The DELETE endpoint decides again.
+    `has_debt` is the yes / no only (the amount is for who sees payments, elsewhere)."""
     mine = me is not None and e.created_by == me
     return {
         "id": e.id,
@@ -1164,7 +1178,33 @@ def _enrollment_out(
         "pays_from": e.pays_from,
         "created_by_me": mine,
         "deletable": mine and not records and e.status == ENROLLED,
+        "has_debt": debt is not None and debt > 0,
+        "expel_requested_at": e.expel_requested_at,
+        "expel_rejected_at": e.expel_rejected_at,
+        "expel_reject_reason": e.expel_reject_reason,
     }
+
+
+async def _debts(
+    db: AsyncSession, rows: Sequence[tuple[Enrollment, Cohort]]
+) -> dict[uuid.UUID, Decimal]:
+    """The debt now of each enrollment, in one pass (a cancelled cohort owes nothing)."""
+    money_rows = []
+    for e, c in rows:
+        since, price = billed(e, c)
+        if c.status != st.CANCELLED:
+            money_rows.append(
+                (e.id, since, e.status, price, c.start_date, c.end_date, c.billing_months)
+            )
+    return {i: m["debt"] for i, m in (await enrollment_money_rows(db, money_rows)).items()}
+
+
+async def _row_out(
+    db: AsyncSession, p: Principal, e: Enrollment, s: Student, c: Cohort
+) -> dict[str, Any]:
+    busy = await _with_records(db, [e.id])
+    debt = (await _debts(db, [(e, c)])).get(e.id)
+    return _enrollment_out(e, s, p.id, e.id in busy, debt)
 
 
 def _enrollment_select(cohort_id: uuid.UUID) -> Any:
@@ -1181,7 +1221,8 @@ async def list_enrollments(cohort_id: uuid.UUID, p: View, db: DB) -> list[dict[s
     cohort = await _load(db, p, cohort_id)
     rows = (await db.execute(_enrollment_select(cohort.id))).all()
     busy = await _with_records(db, [e.id for e, _ in rows])
-    return [_enrollment_out(e, s, p.id, e.id in busy) for e, s in rows]
+    debts = await _debts(db, [(e, cohort) for e, _ in rows])
+    return [_enrollment_out(e, s, p.id, e.id in busy, debts.get(e.id)) for e, s in rows]
 
 
 async def _with_records(db: AsyncSession, ids: list[uuid.UUID]) -> set[uuid.UUID]:
@@ -1344,11 +1385,29 @@ async def _enrollment(
     return row[0], row[1], row[2]
 
 
+def _clear_expel_request(e: Enrollment) -> None:
+    e.expel_requested_at = e.expel_requested_by = None
+    e.expel_rejected_at = e.expel_reject_reason = None
+
+
+def _check_certificate(e: Enrollment, status: str) -> None:
+    # A certificate issued to a graduate keeps the status «выпускник». One issued knowingly to a
+    # non-graduate (superadmin setting, with a comment) did not depend on the status, so the
+    # status stays editable; the certificate itself is changed only by reissue or revoke.
+    if e.certificate_no and not e.certificate_non_graduate and status != st.GRADUATE:
+        raise DomainError(CERTIFICATE_ISSUED)
+
+
 @router.patch("/enrollments/{enrollment_id}")
 async def set_enrollment_status(
-    enrollment_id: uuid.UUID, body: EnrollmentStatus, version: Version, p: Change, db: DB
+    enrollment_id: uuid.UUID, body: EnrollmentStatus, version: Version, p: Enroller, db: DB
 ) -> dict[str, Any]:
     enrollment, student, cohort = await _enrollment(db, p, enrollment_id)
+    # an instructor (own cohort, checked above) only expels an active student; any other
+    # status change stays with the manager
+    expels = body.status == EXPELLED and enrollment.status == ENROLLED
+    if is_instructor(p) and not expels:
+        raise DomainError(FORBIDDEN, section="cohorts", level="change")
     await check_version(
         db,
         enrollment,
@@ -1359,18 +1418,29 @@ async def set_enrollment_status(
     )
     if body.status == "активный" and cohort.status in (st.CANCELLED, st.DONE):
         raise DomainError(COHORT_CLOSED)  # #11: a finished cohort has no active students
-    # A certificate issued to a graduate keeps the status «выпускник». One issued knowingly to a
-    # non-graduate (superadmin setting, with a comment) did not depend on the status, so the
-    # status stays editable; the certificate itself is changed only by reissue or revoke.
-    if (
-        enrollment.certificate_no
-        and not enrollment.certificate_non_graduate
-        and body.status != st.GRADUATE
-    ):
-        raise DomainError(CERTIFICATE_ISSUED)
+    _check_certificate(enrollment, body.status)
+    if is_instructor(p) and (await _debts(db, [(enrollment, cohort)])).get(enrollment.id, ZERO) > 0:
+        # a debtor is not expelled by the instructor: the request waits for a manager
+        if enrollment.expel_requested_at is not None:
+            raise DomainError(EXPEL_ALREADY_REQUESTED)
+        _clear_expel_request(enrollment)
+        enrollment.expel_requested_at = _now()
+        enrollment.expel_requested_by = p.id
+        await db.flush()
+        await record(
+            db,
+            p.id,
+            "enrollment.expel_request",
+            "enrollment",
+            enrollment.id,
+            {"cohort": [None, cohort.code], "student": [None, student.full_name]},
+            branch_id=cohort.branch_id,
+        )
+        return await _row_out(db, p, enrollment, student, cohort)
     before = enrollment.status
     enrollment.status = body.status
     enrollment.status_manual = True  # a grade change no longer re-evaluates it
+    _clear_expel_request(enrollment)
     await db.flush()
     await record(
         db,
@@ -1381,7 +1451,98 @@ async def set_enrollment_status(
         {"status": [before, body.status], "cohort": [None, cohort.code]},
         branch_id=cohort.branch_id,
     )
-    return _enrollment_out(enrollment, student)
+    return await _row_out(db, p, enrollment, student, cohort)
+
+
+@router.get("/enrollments/expel-requests")
+async def list_expel_requests(p: Change, db: DB) -> list[dict[str, Any]]:
+    """The expels instructors asked for, waiting for a manager: oldest first. The debt amount is
+    for who sees payments."""
+    requester = aliased(AppUser)
+    rows = (
+        await db.execute(
+            select(Enrollment, Student, Cohort, requester.full_name)
+            .join(Student, Student.id == Enrollment.student_id)
+            .join(Cohort, Cohort.id == Enrollment.cohort_id)
+            .outerjoin(requester, requester.id == Enrollment.expel_requested_by)
+            .where(Enrollment.expel_requested_at.is_not(None), *cohort_filters(p))
+            .order_by(Enrollment.expel_requested_at, Enrollment.id)
+        )
+    ).all()
+    debts = await _debts(db, [(e, c) for e, _, c, _ in rows]) if can_view_payments(p) else {}
+    return [
+        {
+            "id": e.id,
+            "version": e.version,
+            "student_name": s.full_name,
+            "cohort_id": c.id,
+            "cohort_code": c.code,
+            "instructor_name": who,
+            "requested_at": e.expel_requested_at,
+            **({"debt": debts.get(e.id, ZERO)} if can_view_payments(p) else {}),
+        }
+        for e, s, c, who in rows
+    ]
+
+
+async def _pending_request(
+    db: AsyncSession, p: Principal, enrollment_id: uuid.UUID, version: int
+) -> tuple[Enrollment, Student, Cohort]:
+    enrollment, student, cohort = await _enrollment(db, p, enrollment_id, lock=True)
+    await check_version(
+        db, enrollment, version, "enrollment", lambda: _enrollment_out(enrollment, student)
+    )
+    if enrollment.expel_requested_at is None:
+        raise DomainError(EXPEL_NOT_REQUESTED)
+    return enrollment, student, cohort
+
+
+@router.post("/enrollments/{enrollment_id}/expel-request/approve")
+async def approve_expel_request(
+    enrollment_id: uuid.UUID, version: Version, p: Change, db: DB
+) -> dict[str, Any]:
+    if is_instructor(p):
+        raise DomainError(FORBIDDEN, section="cohorts", level="change")
+    enrollment, student, cohort = await _pending_request(db, p, enrollment_id, version)
+    _check_certificate(enrollment, EXPELLED)
+    before = enrollment.status
+    enrollment.status = EXPELLED
+    enrollment.status_manual = True
+    _clear_expel_request(enrollment)
+    await db.flush()
+    await record(
+        db,
+        p.id,
+        "enrollment.expel_approve",
+        "enrollment",
+        enrollment.id,
+        {"status": [before, EXPELLED], "cohort": [None, cohort.code]},
+        branch_id=cohort.branch_id,
+    )
+    return await _row_out(db, p, enrollment, student, cohort)
+
+
+@router.post("/enrollments/{enrollment_id}/expel-request/reject")
+async def reject_expel_request(
+    enrollment_id: uuid.UUID, body: ExpelReject, version: Version, p: Change, db: DB
+) -> dict[str, Any]:
+    if is_instructor(p):
+        raise DomainError(FORBIDDEN, section="cohorts", level="change")
+    enrollment, student, cohort = await _pending_request(db, p, enrollment_id, version)
+    _clear_expel_request(enrollment)
+    enrollment.expel_rejected_at = _now()
+    enrollment.expel_reject_reason = body.reason or None
+    await db.flush()
+    await record(
+        db,
+        p.id,
+        "enrollment.expel_reject",
+        "enrollment",
+        enrollment.id,
+        {"cohort": [None, cohort.code], **({"reason": [None, body.reason]} if body.reason else {})},
+        branch_id=cohort.branch_id,
+    )
+    return await _row_out(db, p, enrollment, student, cohort)
 
 
 @router.patch("/enrollments/{enrollment_id}/funding")

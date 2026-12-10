@@ -126,8 +126,9 @@ async def test_instructor_sees_only_own_cohorts(
             assert (r.status_code, r.json()["code"]) == (404, "not_found"), url
     r = await ins.patch(f"/api/v1/lessons/{lesson['id']}", json={"start_time": "12:00"})
     assert r.status_code == 403
+    # an instructor may expel in their own cohort only: another's stays hidden
     r = await ins.patch(f"/api/v1/enrollments/{enrollment['id']}", json={"status": "отчислен"})
-    assert r.status_code == 403
+    assert r.status_code == 404
     # the numbers follow the same scope
     summary = (await ins.get("/api/v1/metrics/education")).json()
     assert summary["cohorts"]["всего"] == 1

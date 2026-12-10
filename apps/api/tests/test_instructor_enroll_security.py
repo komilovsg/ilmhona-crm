@@ -206,3 +206,28 @@ async def test_bug_24_instructor_cannot_set_branch_or_author_of_a_new_student(
     both = {**NEW, "student_id": cohort["id"]}
     assert (await ins.post(url, json=both)).status_code == 422
     assert (await sql("SELECT count(*) FROM student"))[0][0] == 0
+
+
+async def test_instructor_expels_any_active_student_of_own_cohort_only(
+    admin: httpx.AsyncClient, login_as: SignedIn
+) -> None:
+    """An instructor expels a student a manager added (not deletable for them); every other
+    status change and another instructor's cohort stay closed."""
+    ins, cohort, _ = await _instructor_cohort(admin, login_as)
+    r = await admin.post(f"{C}/{cohort['id']}/enrollments", json=NEW)
+    assert r.status_code == 201, r.text
+    eid = r.json()["id"]
+    await sql("UPDATE enrollment SET not_paying = true WHERE id = :i", i=eid)  # owes nothing
+    listed = (await ins.get(f"{C}/{cohort['id']}/enrollments")).json()
+    assert [x["deletable"] for x in listed] == [False]
+    for status in ("выпускник", "завершил"):
+        r = await ins.patch(f"{E}/{eid}", json={"status": status})
+        assert (r.status_code, r.json()["code"]) == (403, "forbidden")
+    other = await login_as("ins2", "instructor", branch="Душанбе")
+    assert (await other.patch(f"{E}/{eid}", json={"status": "отчислен"})).status_code == 404
+    r = await ins.patch(f"{E}/{eid}", json={"status": "отчислен"})
+    assert r.status_code == 200, r.text
+    # taking it back is the manager's
+    r = await ins.patch(f"{E}/{eid}", json={"status": "активный"})
+    assert (r.status_code, r.json()["code"]) == (403, "forbidden")
+    assert await sql("SELECT status FROM enrollment WHERE id = :i", i=eid) == [("отчислен",)]

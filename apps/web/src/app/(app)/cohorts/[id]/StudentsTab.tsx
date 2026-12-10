@@ -7,12 +7,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@heroui/button";
 import { Checkbox } from "@heroui/checkbox";
 import { Chip } from "@heroui/chip";
+import { Tooltip } from "@heroui/tooltip";
 import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@heroui/dropdown";
 import { useMenu } from "@/components/useMenu";
 
 
 
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { ExpelRejectModal, type RejectTarget } from "@/components/ExpelRequestsPanel";
 import { ExportButton } from "@/components/ExportButton";
 import { Icon } from "@/components/Icon";
 import { MonthStates } from "@/components/MonthStates";
@@ -20,7 +22,7 @@ import { EmptyState, QueryState } from "@/components/QueryState";
 import { ListSkeleton } from "@/components/Skeletons";
 import { ReviewChip } from "@/components/ReviewChip";
 import { PersonStatus } from "@/components/StatusChip";
-import { useIsInstructor, useRefreshEducation } from "@/hooks/education";
+import { useExpelDecision, useIsInstructor, useRefreshEducation } from "@/hooks/education";
 import { useCanPay, useSeesPayments } from "@/hooks/money";
 import { api } from "@/lib/api";
 import { telHref } from "@/lib/format";
@@ -101,6 +103,9 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   const refresh = useRefreshEducation();
   const [enrolling, setEnrolling] = useState(false);
   const [removing, setRemoving] = useState<EnrollmentRow | null>(null);
+  // an instructor expels an active student of their cohort the row of which they may not delete
+  const [expelling, setExpelling] = useState<EnrollmentRow | null>(null);
+  const [rejecting, setRejecting] = useState<RejectTarget | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [dating, setDating] = useState<EnrollmentRow | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -133,6 +138,8 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       notifyError(e);
     },
   });
+
+  const { approve } = useExpelDecision();
 
   const setFunding = useMutation({
     mutationFn: ({ r, payer }: { r: EnrollmentRow; payer: string | null }) =>
@@ -201,16 +208,66 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
     );
   const firstExpelled = rows.findIndex((r) => r.status === EXPELLED);
   const expelledTitle = `Отчисленные (${firstExpelled < 0 ? 0 : rows.length - firstExpelled})`;
-  const flag = (r: EnrollmentRow) =>
-    r.needs_review && (
+  const expelState = (r: EnrollmentRow) => {
+    if (r.expel_requested_at) {
+      return (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <Chip color="warning" size="sm" variant="flat">
+            Ожидает отчисления
+          </Chip>
+          {canChange && !instructor && (
+            <>
+              <Button
+                aria-label={`Подтвердить отчисление: ${r.student_name}`}
+                color="danger"
+                isLoading={approve.isPending && approve.variables?.id === r.id}
+                size="sm"
+                variant="flat"
+                onPress={() => approve.mutate({ id: r.id, version: r.version })}
+              >
+                Подтвердить
+              </Button>
+              <Button
+                aria-label={`Отклонить отчисление: ${r.student_name}`}
+                size="sm"
+                variant="light"
+                onPress={() => setRejecting(r)}
+              >
+                Отклонить
+              </Button>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (!r.expel_rejected_at) return null;
+    const chip = (
+      <Chip color="default" size="sm" variant="flat">
+        Отчисление отклонено
+      </Chip>
+    );
+
+    return (
       <div className="mt-1">
-        <ReviewChip
-          clearing={clear.isPending && clear.variables?.id === r.id}
-          reason={r.review_reason}
-          onClear={canChange ? () => clear.mutate(r) : undefined}
-        />
+        {r.expel_reject_reason ? <Tooltip content={r.expel_reject_reason}>{chip}</Tooltip> : chip}
       </div>
     );
+  };
+  const flag = (r: EnrollmentRow) => (
+    <>
+      {r.needs_review && (
+        <div className="mt-1">
+          <ReviewChip
+            clearing={clear.isPending && clear.variables?.id === r.id}
+            reason={r.review_reason}
+            onClear={canChange ? () => clear.mutate(r) : undefined}
+          />
+        </div>
+      )}
+      {expelState(r)}
+    </>
+  );
   const phone = (r: EnrollmentRow) =>
     r.phone ? (
       <a className="text-brand-text" href={telHref(r.phone)}>
@@ -295,10 +352,18 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       </Button>
     );
   const trash = (r: EnrollmentRow) =>
-    (canChange || (instructor && r.deletable)) && (
+    (canChange || (instructor && r.deletable)) ? (
       <Button isIconOnly aria-label={`${instructor ? "Удалить" : "Убрать"}: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => setRemoving(r)}>
         <Icon name="trash" size={16} />
       </Button>
+    ) : (
+      instructor &&
+      r.status === ENROLLMENT_STATUSES[0] &&
+      !r.expel_requested_at && (
+        <Button isIconOnly aria-label={`Отчислить: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => setExpelling(r)}>
+          <Icon name="trash" size={16} />
+        </Button>
+      )
     );
 
   return (
@@ -485,6 +550,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           }}
         />
       )}
+      {rejecting && <ExpelRejectModal target={rejecting} onClose={() => setRejecting(null)} />}
       {paying && <PaymentFormModal enrollmentId={paying} payment={null} onClose={() => setPaying(null)} />}
       {enrolling &&
         (instructor ? (
@@ -505,6 +571,31 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           {instructor
             ? `${removing.student_name} будет удалён из потока ${cohort.code}. Если он больше нигде не учится, его карточка тоже удалится.`
             : `${removing.student_name} будет убран из потока ${cohort.code}. Сам студент останется в списке студентов.`}
+        </ConfirmModal>
+      )}
+      {expelling && (
+        <ConfirmModal
+          confirmLabel={expelling.has_debt ? "Отправить менеджеру" : "Отчислить"}
+          danger
+          isLoading={setStatus.isPending}
+          isOpen
+          title={expelling.has_debt ? "Студент не оплатил обучение" : "Отчислить студента"}
+          onClose={() => setExpelling(null)}
+          onConfirm={() =>
+            setStatus.mutate(
+              { id: expelling.id, status: EXPELLED, version: expelling.version },
+              {
+                onSuccess: () => {
+                  if (expelling.has_debt) notify("Запрос на отчисление отправлен менеджеру");
+                },
+                onSettled: () => setExpelling(null),
+              },
+            )
+          }
+        >
+          {expelling.has_debt
+            ? `У ${expelling.student_name} есть неоплаченный долг. Отчисление уйдёт менеджеру на подтверждение, а до этого студент остаётся в потоке ${cohort.code}.`
+            : `${expelling.student_name} будет отчислен из потока ${cohort.code}. Оплаты, отметки и оценки сохранятся; вернуть студента может только менеджер.`}
         </ConfirmModal>
       )}
     </>

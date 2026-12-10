@@ -196,8 +196,27 @@ export type EnrollmentRow = {
   /** hints for the instructor: they added it, and it has no payments, marks or grades */
   created_by_me: boolean;
   deletable: boolean;
+  /** owes money now (a yes / no: the amount is for who sees payments) */
+  has_debt: boolean;
+  /** an instructor's expel of a debtor waits for a manager */
+  expel_requested_at: string | null;
+  /** a manager turned the last request down: when and why (the reason is optional) */
+  expel_rejected_at: string | null;
+  expel_reject_reason: string | null;
   /** set by the create response when this enrollment took the cohort over its seats */
   over_capacity?: Fill | null;
+};
+
+/** A pending expel request (the Today panel); `debt` only for who sees payments. */
+export type ExpelRequest = {
+  id: string;
+  version: number;
+  student_name: string;
+  cohort_id: string;
+  cohort_code: string;
+  instructor_name: string | null;
+  requested_at: string;
+  debt?: string;
 };
 
 export type StudentRow = {

@@ -207,6 +207,11 @@ class Browser(httpx.AsyncClient):
             if not kw.pop("no_version", False) and "X-Record-Version" not in headers:
                 rows = await sql("SELECT version FROM payment WHERE id = :i", i=parts[-2])
                 kw["headers"] = {**headers, "X-Record-Version": str(rows[0][0] if rows else 1)}
+        if parts[-1] in ("approve", "reject") and parts[-2] == "expel-request":
+            headers = dict(kw.get("headers") or {})
+            if not kw.pop("no_version", False) and "X-Record-Version" not in headers:
+                rows = await sql("SELECT version FROM enrollment WHERE id = :i", i=parts[-3])
+                kw["headers"] = {**headers, "X-Record-Version": str(rows[0][0] if rows else 1)}
         return await super().post(url, **kw)
 
     async def patch(self, url: Any, **kw: Any) -> httpx.Response:
