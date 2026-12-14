@@ -440,7 +440,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
             <table className="w-full text-left text-sm">
               <thead className="border-b border-divider text-xs text-default-500">
                 <tr>
-                  {canBulk && <th className="w-10 px-2" />}
+                  {canBulk && <th className="w-12 pl-4 pr-2" />}
                   <th className="w-10 px-2 py-3 text-center font-medium">№</th>
                   <th className="px-4 py-3 font-medium">Студент</th>
                   <th className="px-4 py-3 font-medium">Телефон</th>
@@ -467,7 +467,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
                     </tr>
                   )}
                   <tr className={clsx("border-b border-divider last:border-0 hover:bg-default-50", r.status === EXPELLED && "text-default-500")}>
-                    {canBulk && <td className="px-2 py-3 text-center">{tick(r)}</td>}
+                    {canBulk && <td className="pl-4 pr-2 py-3">{tick(r)}</td>}
                     <td className="px-2 py-3 text-center text-xs tabular-nums text-default-500">{i + 1}</td>
                     <td className="px-4 py-3 font-medium">
                       <Link className="hover:text-brand-text" href={`/students/${r.student_id}`}>
