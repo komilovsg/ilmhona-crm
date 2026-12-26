@@ -19,6 +19,8 @@ SECTIONS: dict[str, str] = {
     "cohorts": "Потоки",
     "attendance": "Посещаемость и оценки",
     "payments": "Оплаты",
+    # only `change` means something: confirm / unconfirm a payment (on top of `payments` change)
+    "payment_confirm": "Подтверждение оплат",
     "rooms": "Аудитории",
     "graduates": "Выпускники и трудоустройство",
     "master_list": "Мастер-лист",
@@ -41,6 +43,7 @@ MANAGER_DEFAULT: dict[str, Level] = {
     "cohorts": "change",
     "attendance": "change",
     "payments": "change",
+    "payment_confirm": "change",
     "rooms": "change",
     "graduates": "view",
     "master_list": "view",

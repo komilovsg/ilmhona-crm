@@ -19,6 +19,14 @@ export function useCanPay(): boolean {
   return !!me && me.role.code !== "instructor" && can(me.permissions, "payments", "change");
 }
 
+/** Confirm / unconfirm a payment: its own right on top of `useCanPay`. */
+export function useCanConfirmPayment(): boolean {
+  const { data: me } = useMe();
+  const canPay = useCanPay();
+
+  return canPay && can(me?.permissions, "payment_confirm", "change");
+}
+
 /** Salaries and instructors: the `instructors` section; the instructor role only reads its own. */
 export function useCanPaySalaries(): boolean {
   const { data: me } = useMe();
