@@ -493,3 +493,58 @@ html[data-sidebar="collapsed"] .sb-dot {
     animation: none;
   }
 }
+
+/* New Year season (components/NewYear.tsx): snow, the light string and the sparkle on the logo hat. */
+.snowflake {
+  position: absolute;
+  top: -10px;
+  border-radius: 50%;
+  animation: snow linear infinite;
+}
+
+@keyframes snow {
+  to {
+    transform: translate3d(var(--drift), calc(100dvh + 20px), 0);
+  }
+}
+
+.garland::before,
+.garland::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-repeat: repeat-x;
+  background-size: 64px 10px;
+}
+
+.garland::before {
+  background-image:
+    radial-gradient(circle at 8px 5px, #d93a3a 2.5px, transparent 3px),
+    radial-gradient(circle at 40px 5px, #00a0dc 2.5px, transparent 3px),
+    linear-gradient(var(--hairline-strong), var(--hairline-strong));
+  background-size: 64px 10px, 64px 10px, 100% 1px;
+}
+
+.garland::after {
+  background-image:
+    radial-gradient(circle at 24px 6px, #f2b33d 2.5px, transparent 3px),
+    radial-gradient(circle at 56px 6px, #2e9b6e 2.5px, transparent 3px);
+}
+
+@keyframes twinkle {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .garland::before,
+  .garland::after,
+  .sparkle {
+    animation: twinkle 2.4s ease-in-out infinite;
+  }
+
+  .garland::after {
+    animation-delay: -1.2s;
+  }
+}
