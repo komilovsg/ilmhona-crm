@@ -82,6 +82,17 @@ async def test_only_a_superadmin_resets_a_user_manager(
     r = await boss.post(f"{U}/{ids['hr2']}/reset-password")
     assert (r.status_code, r.json()["code"]) == (403, "forbidden")
     assert (await boss.post(f"{U}/{ids['plain']}/reset-password")).status_code == 200
+    # nor by way of another role, nor switched off or on
+    plain_role = str((await sql("SELECT role_id FROM app_user WHERE login = 'plain'"))[0][0])
+    for call in (
+        boss.patch(f"{U}/{ids['hr2']}", json={"role_id": plain_role}),
+        boss.post(f"{U}/{ids['hr2']}/deactivate"),
+        boss.post(f"{U}/{ids['hr2']}/activate"),
+    ):
+        r = await call
+        assert (r.status_code, r.json()["code"]) == (403, "forbidden")
+    (row,) = await sql("SELECT role_id, is_active FROM app_user WHERE id = :i", i=ids["hr2"])
+    assert (row[0], row[1]) == (hr, True)
     assert (await admin.post(f"{U}/{ids['hr2']}/reset-password")).status_code == 200
 
 

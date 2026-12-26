@@ -162,6 +162,16 @@ async def _load(db: AsyncSession, p: Principal, user_id: uuid.UUID, *, touch: bo
     return u
 
 
+async def _ensure_may_take_over(db: AsyncSession, p: Principal, u: AppUser) -> None:
+    """Someone who manages users is a superadmin's to reset, re-role, switch off or on: another
+    manager could otherwise take the account over (e.g. drop the role, then reset the password)."""
+    if p.is_superadmin:
+        return
+    role = (await db.execute(select(Role).where(Role.id == u.role_id))).scalar_one()
+    if (await _role_perms(db, role)).get("users") == "change":
+        raise DomainError(FORBIDDEN, section="users", level="superadmin")
+
+
 async def _ensure_not_last_superadmin(db: AsyncSession, u: AppUser) -> None:
     role = (await db.execute(select(Role).where(Role.id == u.role_id))).scalar_one()
     if role.code != SUPERADMIN_CODE or not u.is_active:
@@ -403,6 +413,7 @@ async def update_user(
         u.teaches = body.teaches
     if "role_id" in sent and body.role_id:
         if body.role_id != u.role_id:
+            await _ensure_may_take_over(db, p, u)
             await _ensure_not_last_superadmin(db, u)
         u.role_id = (await _assignable_role(db, p, body.role_id)).id
     u.updated_at = datetime.now(UTC)
@@ -424,10 +435,7 @@ async def update_user(
 async def activate_user(user_id: uuid.UUID, p: Change, db: DB) -> dict[str, Any]:
     """Activate the account or reset its password: a new temporary password (7 days), shown once."""
     u = await _load(db, p, user_id, touch=True)
-    if not p.is_superadmin:  # a new password is a way into the account
-        role = (await db.execute(select(Role).where(Role.id == u.role_id))).scalar_one()
-        if (await _role_perms(db, role)).get("users") == "change":
-            raise DomainError(FORBIDDEN, section="users", level="superadmin")
+    await _ensure_may_take_over(db, p, u)
     was_active = u.is_active
     password = temp_password(u.login)
     u.is_active = True
@@ -462,6 +470,7 @@ async def deactivate_user(user_id: uuid.UUID, p: Change, db: DB) -> dict[str, An
     u = await _load(db, p, user_id, touch=True)
     if u.id == p.id:
         raise DomainError(CANNOT_DEACTIVATE_SELF)
+    await _ensure_may_take_over(db, p, u)
     await _ensure_not_last_superadmin(db, u)
     before = _snapshot(u)
     u.is_active = False
