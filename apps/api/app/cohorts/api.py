@@ -38,6 +38,7 @@ from app.core.search import search_clause
 from app.core.versioning import Version, check_version
 from app.donors.errors import FUNDING_DONORS_INVALID
 from app.donors.funding import (
+    DONOR,
     FREE,
     WITH_DONORS,
     change_enrollment_funding,
@@ -1305,6 +1306,12 @@ async def enroll_into(
     over = over_capacity_of(
         (await cohort_enrolled(db, [cohort.id]))[cohort.id] + 1, cohort.capacity
     )
+    # Whether a student pays is the manager's decision. In a «донор» cohort nobody pays
+    # themselves, so there the instructor still says which donor.
+    if is_instructor(p) and (
+        body.not_paying or (body.donor_id is not None and cohort.funding != DONOR)
+    ):
+        raise DomainError(FORBIDDEN, section="payments", level="change")
     donor_id = await enrollment_donor(db, cohort, body.donor_id)
     check_not_paying(cohort, donor_id, body.not_paying)
     if body.new_student is not None:

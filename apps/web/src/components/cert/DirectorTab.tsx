@@ -11,6 +11,7 @@ import { Segmented } from "@/components/Segmented";
 import { FormSkeleton } from "@/components/Skeletons";
 import { CERT_SETTINGS_KEY, useCanChangeCerts, useCertSettings } from "@/hooks/certs";
 import { useFieldErrors } from "@/hooks/useFieldErrors";
+import { useIsSuperadmin } from "@/hooks/goals";
 import { useVersionedSave } from "@/hooks/useVersionedSave";
 import { api } from "@/lib/api";
 import type { CertSettings } from "@/lib/cert-editor/types";
@@ -132,7 +133,7 @@ const COPY = {
 
 function DirectorImageCard({ kind, settings }: { kind: "signature" | "seal"; settings: CertSettings }) {
   const qc = useQueryClient();
-  const canChange = useCanChangeCerts();
+  const canChange = useIsSuperadmin();
   const copy = COPY[kind];
 
   return (

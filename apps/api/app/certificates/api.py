@@ -458,6 +458,12 @@ async def cleaned_upload(file: UploadFile, ink: str) -> bytes:
     return await anyio.to_thread.run_sync(clean_image, data, ink)
 
 
+def _superadmin_only(p: Principal) -> None:
+    """The director's signature and seal go onto every certificate."""
+    if not p.is_superadmin:
+        raise DomainError(FORBIDDEN, section="cert_settings", level="superadmin")
+
+
 async def _store_image(
     kind: str, file: UploadFile, ink: str, p: Principal, db: AsyncSession
 ) -> dict[str, Any]:
@@ -498,6 +504,7 @@ InkQuery = Annotated[str, Query(pattern="^(" + "|".join(INKS) + ")$")]
 async def upload_signature(
     p: TemplatesChange, db: DB, file: Annotated[UploadFile, File()], ink: InkQuery = "original"
 ) -> dict[str, Any]:
+    _superadmin_only(p)
     return await _store_image("signature", file, ink, p, db)
 
 
@@ -505,6 +512,7 @@ async def upload_signature(
 async def upload_seal(
     p: TemplatesChange, db: DB, file: Annotated[UploadFile, File()], ink: InkQuery = "original"
 ) -> dict[str, Any]:
+    _superadmin_only(p)
     return await _store_image("seal", file, ink, p, db)
 
 
@@ -525,11 +533,13 @@ async def preview_seal(
 
 @router.delete("/cert-settings/signature")
 async def delete_signature(p: TemplatesChange, db: DB) -> dict[str, Any]:
+    _superadmin_only(p)
     return await _delete_image("signature", p, db)
 
 
 @router.delete("/cert-settings/seal")
 async def delete_seal(p: TemplatesChange, db: DB) -> dict[str, Any]:
+    _superadmin_only(p)
     return await _delete_image("seal", p, db)
 
 

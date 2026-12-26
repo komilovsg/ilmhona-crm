@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.attendance.journal import _check_zip
 from app.audit.log import record
 from app.auth.deps import Principal, require, require_csrf_header
 from app.certificates.api import file_name
@@ -146,6 +147,10 @@ def _read_sheet(data: bytes) -> list[tuple[int, dict[str, Any]]]:
 
     if not data.startswith(b"PK\x03\x04"):
         raise DomainError(CERT_BULK_FILE, reason="not_xlsx")
+    try:
+        _check_zip(data)  # a zip bomb, before the XML parser sees it
+    except DomainError:
+        raise DomainError(CERT_BULK_FILE, reason="not_xlsx") from None
     try:
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         ws = wb.worksheets[0]
