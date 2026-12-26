@@ -1,6 +1,7 @@
 """Payments (stage 2): list, create (idempotent), edit, confirm, delete, debtors, per-cohort sums.
 
-Rights: section `payments` (view to read, change to write). The instructor role never reaches
+Rights: section `payments` (view to read, change to write); confirm and unconfirm need
+`payment_confirm` change too. The instructor role never reaches
 money of students (403) and never writes. Branch scope through enrollment → cohort. Every number
 (totals, paid months, debt, «оплатили») comes from `app.metrics.money`.
 
@@ -117,6 +118,13 @@ def _change(p: Annotated[Principal, require("payments", "change")]) -> Principal
 
 View = Annotated[Principal, Depends(_view)]
 Change = Annotated[Principal, Depends(_change)]
+
+
+def _confirm(p: Change, _: Annotated[Principal, require("payment_confirm", "change")]) -> Principal:
+    return p
+
+
+Confirm = Annotated[Principal, Depends(_confirm)]
 
 
 class Strict(BaseModel):
@@ -1332,14 +1340,14 @@ async def _set_status(
 
 @router.post("/{payment_id}/confirm")
 async def confirm_payment(
-    payment_id: uuid.UUID, version: Version, p: Change, db: DB
+    payment_id: uuid.UUID, version: Version, p: Confirm, db: DB
 ) -> dict[str, Any]:
     return await _set_status(db, p, payment_id, version, CONFIRMED, "payment.confirm")
 
 
 @router.post("/{payment_id}/unconfirm")
 async def unconfirm_payment(
-    payment_id: uuid.UUID, version: Version, p: Change, db: DB
+    payment_id: uuid.UUID, version: Version, p: Confirm, db: DB
 ) -> dict[str, Any]:
     return await _set_status(db, p, payment_id, version, PENDING, "payment.unconfirm")
 

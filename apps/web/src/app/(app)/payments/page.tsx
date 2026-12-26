@@ -25,7 +25,7 @@ import { Segmented } from "@/components/Segmented";
 import { SelectField } from "@/components/SelectField";
 import { Bone, ListSkeleton } from "@/components/Skeletons";
 import { StatCards, StatCardsSkeleton } from "@/components/StatCards";
-import { useCanPay, useRefreshMoney, useSeesPayments } from "@/hooks/money";
+import { useCanConfirmPayment, useCanPay, useRefreshMoney, useSeesPayments } from "@/hooks/money";
 import { useBranches, useMe } from "@/hooks/queries";
 import { api } from "@/lib/api";
 import { useBrowserValue } from "@/lib/client-store";
@@ -167,6 +167,7 @@ function Phone({ value }: { value: string | null }) {
 
 type Actions = {
   busy: string | null;
+  canConfirm: boolean;
   confirm: (p: PaymentRow) => void;
   unconfirm: (p: PaymentRow) => void;
   edit: (p: PaymentRow) => void;
@@ -177,9 +178,12 @@ function RowActions({ p, canPay, a }: { p: PaymentRow; canPay: boolean; a: Actio
   if (!canPay) return null;
   const pending = p.status === "ожидает";
 
+  // a confirmed payment has one action, taking the confirmation back
+  if (!pending && !a.canConfirm) return null;
+
   return (
     <div className="flex items-center justify-end gap-1">
-      {pending && (
+      {pending && a.canConfirm && (
         <LoadingButton
           color="primary"
           isLoading={a.busy === p.id}
@@ -442,6 +446,7 @@ export default function PaymentsPage() {
   const overlayMotion = useOverlayMotion();
   const sees = useSeesPayments();
   const canPay = useCanPay();
+  const canConfirm = useCanConfirmPayment();
   const refresh = useRefreshMoney();
   // the dashboard links here with ?tab=debtors; a pick on the page wins
   const urlTab = useBrowserValue<Tab>(() => (new URLSearchParams(window.location.search).get("tab") === "debtors" ? "debtors" : "payments"), "payments", "ilm-payments-tab");
@@ -526,6 +531,7 @@ export default function PaymentsPage() {
   };
   const actions: Actions = {
     busy,
+    canConfirm,
     confirm: (p) => setStatus.mutate({ p, to: "confirm" }),
     unconfirm: (p) => setStatus.mutate({ p, to: "unconfirm" }),
     edit: (p) => setForm({ payment: p, enrollmentId: null }),
