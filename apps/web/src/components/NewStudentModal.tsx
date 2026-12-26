@@ -13,7 +13,7 @@ import { Segmented } from "./Segmented";
 import { OverCapacityNotice } from "./OverCapacityNotice";
 import { SelectField } from "./SelectField";
 
-import { useRefreshEducation } from "@/hooks/education";
+import { useIsInstructor, useRefreshEducation } from "@/hooks/education";
 import { useFieldErrors } from "@/hooks/useFieldErrors";
 import { api } from "@/lib/api";
 import { overToast, wouldExceed } from "@/lib/capacity";
@@ -63,7 +63,10 @@ export function NewStudentModal({
   const funding = cohort.data?.funding;
   const donors = (cohort.data?.donors ?? []).filter((d) => !d.archived);
   const payers = funding ? payerOptions(funding, donors) : [];
-  const pickDonor = payers.length > 0 && !(funding === "донор" && donors.length === 1);
+  // whether a student pays is the manager's decision: an instructor only names the donor of a
+  // «донор» cohort (the API refuses anything else)
+  const instructor = useIsInstructor();
+  const pickDonor = payers.length > 0 && !(funding === "донор" && donors.length === 1) && (!instructor || funding === "донор");
   const donorMissing = funding === "донор" && donors.length > 1;
   const [donorId, setDonorId] = useState<string | null>(null);
   // a running cohort: the day the student really started (kept for «добавить ещё»)

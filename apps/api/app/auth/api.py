@@ -218,9 +218,7 @@ async def _record_failure(db: AsyncSession, login: str, ip: str) -> None:
     await db.commit()  # the failure must outlive the error response
 
 
-@router.post("/login")
-async def login(body: LoginIn, request: Request, response: Response, db: DB) -> dict[str, Any]:
-    ip = client_ip(request)
+async def _ensure_not_locked(db: AsyncSession, login: str, ip: str) -> None:
     locked = (
         await db.execute(
             text(
@@ -228,11 +226,25 @@ async def login(body: LoginIn, request: Request, response: Response, db: DB) -> 
                 ", false) OR coalesce((SELECT locked_until > now() FROM login_ip_attempt "
                 "WHERE login = :l AND ip = :ip), false)"
             ),
-            {"l": body.login, "ip": ip},
+            {"l": login, "ip": ip},
         )
     ).scalar_one()
     if locked:
         raise DomainError(TOO_MANY_ATTEMPTS)
+
+
+async def _clear_failures(db: AsyncSession, login: str, ip: str) -> None:
+    await db.execute(text("DELETE FROM login_attempt WHERE login = :l"), {"l": login})
+    await db.execute(
+        text("DELETE FROM login_ip_attempt WHERE login = :l AND ip = :ip"),
+        {"l": login, "ip": ip},
+    )
+
+
+@router.post("/login")
+async def login(body: LoginIn, request: Request, response: Response, db: DB) -> dict[str, Any]:
+    ip = client_ip(request)
+    await _ensure_not_locked(db, body.login, ip)
     user = (
         await db.execute(select(AppUser).where(AppUser.login == body.login))
     ).scalar_one_or_none()
@@ -242,11 +254,7 @@ async def login(body: LoginIn, request: Request, response: Response, db: DB) -> 
         raise DomainError(INVALID_CREDENTIALS)
     if _temp_password_expired(user, datetime.now(UTC)):
         raise DomainError(TEMP_PASSWORD_EXPIRED)
-    await db.execute(text("DELETE FROM login_attempt WHERE login = :l"), {"l": body.login})
-    await db.execute(
-        text("DELETE FROM login_ip_attempt WHERE login = :l AND ip = :ip"),
-        {"l": body.login, "ip": ip},
-    )
+    await _clear_failures(db, body.login, ip)
     await issue_session(db, response, user.id, user_agent=agent_of(request), remember=body.remember)
     await record(db, user.id, "auth.login", "app_user", user.id, branch_id=user.branch_id)
     role = (await db.execute(select(Role).where(Role.id == user.role_id))).scalar_one()
@@ -371,8 +379,12 @@ async def change_password(
     u = p.user
     if _temp_password_expired(u, datetime.now(UTC)):  # a session opened before the expiry
         raise DomainError(TEMP_PASSWORD_EXPIRED)
+    ip = client_ip(request)
+    await _ensure_not_locked(db, u.login, ip)  # a stolen session must not guess the password
     if not verify_password(u.password_hash, body.current_password):
+        await _record_failure(db, u.login, ip)
         raise DomainError(WRONG_PASSWORD)
+    await _clear_failures(db, u.login, ip)
     if body.new_password == body.current_password:
         raise DomainError(SAME_PASSWORD)
     if violations(body.new_password, login=u.login):

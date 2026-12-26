@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +27,7 @@ from app.core.security import hash_password, temp_password
 from app.core.versioning import Version, check_version
 from app.export import MAX_ROWS, Col, check_cap, xlsx_response
 from app.leads.hygiene import ManualPhone
-from app.models import AppUser, Branch, PasswordResetRequest, Role
+from app.models import AppUser, AuditLog, Branch, PasswordResetRequest, Payment, Role
 from app.permissions import SUPERADMIN_CODE
 from app.users.errors import (
     BRANCH_FORBIDDEN,
@@ -160,6 +160,16 @@ async def _load(db: AsyncSession, p: Principal, user_id: uuid.UUID, *, touch: bo
         if role.code == SUPERADMIN_CODE or not p.covers(await _role_perms(db, role)):
             raise DomainError(ROLE_NOT_ASSIGNABLE)
     return u
+
+
+async def _ensure_may_take_over(db: AsyncSession, p: Principal, u: AppUser) -> None:
+    """Someone who manages users is a superadmin's to reset, re-role, switch off or on: another
+    manager could otherwise take the account over (e.g. drop the role, then reset the password)."""
+    if p.is_superadmin:
+        return
+    role = (await db.execute(select(Role).where(Role.id == u.role_id))).scalar_one()
+    if (await _role_perms(db, role)).get("users") == "change":
+        raise DomainError(FORBIDDEN, section="users", level="superadmin")
 
 
 async def _ensure_not_last_superadmin(db: AsyncSession, u: AppUser) -> None:
@@ -403,6 +413,7 @@ async def update_user(
         u.teaches = body.teaches
     if "role_id" in sent and body.role_id:
         if body.role_id != u.role_id:
+            await _ensure_may_take_over(db, p, u)
             await _ensure_not_last_superadmin(db, u)
         u.role_id = (await _assignable_role(db, p, body.role_id)).id
     u.updated_at = datetime.now(UTC)
@@ -424,6 +435,7 @@ async def update_user(
 async def activate_user(user_id: uuid.UUID, p: Change, db: DB) -> dict[str, Any]:
     """Activate the account or reset its password: a new temporary password (7 days), shown once."""
     u = await _load(db, p, user_id, touch=True)
+    await _ensure_may_take_over(db, p, u)
     was_active = u.is_active
     password = temp_password(u.login)
     u.is_active = True
@@ -458,6 +470,7 @@ async def deactivate_user(user_id: uuid.UUID, p: Change, db: DB) -> dict[str, An
     u = await _load(db, p, user_id, touch=True)
     if u.id == p.id:
         raise DomainError(CANNOT_DEACTIVATE_SELF)
+    await _ensure_may_take_over(db, p, u)
     await _ensure_not_last_superadmin(db, u)
     before = _snapshot(u)
     u.is_active = False
@@ -483,6 +496,17 @@ async def delete_user(user_id: uuid.UUID, p: Change, db: DB) -> None:
         raise DomainError(CANNOT_DEACTIVATE_SELF)
     await _ensure_not_last_superadmin(db, u)
     snapshot, branch_id = _snapshot(u), u.branch_id
+    # The foreign keys would blank the author of audit entries and confirmed payments. The row
+    # lock makes writes in flight that point at this user finish before the check.
+    await db.execute(select(AppUser.id).where(AppUser.id == u.id).with_for_update())
+    traces = select(
+        or_(
+            exists().where(AuditLog.user_id == u.id),
+            exists().where(Payment.confirmed_by == u.id),
+        )
+    )
+    if (await db.execute(traces)).scalar_one():
+        raise DomainError(USER_IN_USE)
     try:
         async with db.begin_nested():
             await db.delete(u)
