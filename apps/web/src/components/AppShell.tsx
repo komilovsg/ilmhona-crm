@@ -13,6 +13,7 @@ import { Dropdown, DropdownItem, DropdownMenu, DropdownTrigger } from "@heroui/d
 import { IlmMark } from "./brand/IlmMark";
 import { Icon } from "./Icon";
 import { Logo } from "./Logo";
+import { FestiveMark, Garland, NewYearGreeting, SnowToggle, Snowfall } from "./NewYear";
 import { ErrorState } from "./QueryState";
 import { HeaderSkeleton, Late, ListSkeleton } from "./Skeletons";
 import { ThemeToggle } from "./ThemeToggle";
@@ -234,7 +235,9 @@ function Sidebar({ hubs, current, pathname, badges }: { hubs: HubView[]; current
     <aside className="sb-aside fixed inset-y-0 left-0 hidden flex-col bg-sidebar md:flex">
       <div className="py-6 pl-[19px]">
         <Link aria-label="ilmhona" className="flex items-center gap-3 text-white" href="/">
-          <IlmMark className="shrink-0" height={27} />
+          <FestiveMark>
+            <IlmMark height={27} />
+          </FestiveMark>
           <span className="sb-label leading-none">
             <span className="block text-2xl font-bold tracking-tight">ilmhona</span>
             <span className="mt-1 block text-[11px] tracking-wide text-[#8B98A5]">skills accelerator</span>
@@ -441,11 +444,14 @@ export function AppShell({ children }: { children: ReactNode }) {
       <TopProgress />
       <Sidebar badges={badges} current={here?.hub} hubs={hubs} pathname={pathname} />
       <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-[var(--hairline)] bg-content1/70 backdrop-blur-xl backdrop-saturate-150 pb-2 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(0.5rem+env(safe-area-inset-top))] md:pl-[max(2rem,env(safe-area-inset-left))] md:pr-[max(2rem,env(safe-area-inset-right))]">
+        <Garland />
         <Logo tagline={false} className="md:hidden [&>div]:text-xl" tone="text-brand-text dark:text-white" />
         <div className="hidden text-sm text-default-500 md:block">
           {me.branch ? `Филиал: ${me.branch.name}` : "Все филиалы"}
+          <NewYearGreeting className="text-xs text-brand-text" />
         </div>
         <div className="flex items-center gap-3">
+          <SnowToggle />
           <ThemeToggle />
           <div className="hidden md:block">
             <UserMenu me={me} />
@@ -463,6 +469,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       </main>
       <BottomNav badges={badges} current={here?.hub} main={main} more={more} pathname={pathname} />
+      <Snowfall />
     </div>
   );
 }
