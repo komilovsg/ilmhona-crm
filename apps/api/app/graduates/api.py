@@ -199,7 +199,7 @@ async def issue_certificate(enrollment_id: uuid.UUID, p: Change, db: DB) -> dict
             select(Enrollment, Student, Cohort)
             .join(Student, Student.id == Enrollment.student_id)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
-            .where(Enrollment.id == enrollment_id)
+            .where(Enrollment.id == enrollment_id, Enrollment.live())
             .with_for_update(of=Enrollment)
         )
     ).first()

@@ -422,7 +422,7 @@ async def test_every_write_is_audited(admin: httpx.AsyncClient) -> None:
         "enrollment.update",
         "cohort.update",
         "cohort.cancel",
-        "enrollment.delete",
+        "enrollment.remove",
         "student.update",
         "student.delete",
     } <= actions

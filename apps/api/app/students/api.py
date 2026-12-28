@@ -10,19 +10,26 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import exists, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.log import diff_of, record
 from app.auth.deps import Principal, require, require_csrf_header
+from app.cohorts.removal import reason_label
 from app.core.db import DB
 from app.core.errors import NOT_FOUND, DomainError
 from app.core.paging import Page, PageSize
 from app.core.search import search_clause
 from app.core.versioning import Version, check_version
 from app.education.errors import STUDENT_IN_USE
-from app.education.scope import branch_for_write, cohort_filters, student_filters, writer
+from app.education.scope import (
+    branch_for_write,
+    cohort_filters,
+    is_instructor,
+    student_filters,
+    writer,
+)
 from app.export import MAX_ROWS, Col, Sheet, check_cap, workbook_response, xlsx_response
 from app.leads.hygiene import ManualPhone
 from app.metrics import student_status_expr, student_statuses
@@ -94,7 +101,7 @@ async def _counts(db: AsyncSession, p: Principal, ids: list[uuid.UUID]) -> dict[
     rows = await db.execute(
         select(Enrollment.student_id, func.count())
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
-        .where(Enrollment.student_id.in_(ids), *cohort_filters(p))
+        .where(Enrollment.student_id.in_(ids), Enrollment.live(), *cohort_filters(p))
         .group_by(Enrollment.student_id)
     )
     return dict(rows.all())
@@ -115,14 +122,19 @@ async def _load(db: AsyncSession, p: Principal, student_id: uuid.UUID) -> tuple[
 
 async def _detail(db: AsyncSession, p: Principal, student: Student, branch: str) -> dict[str, Any]:
     """The history lists only cohorts in the user's scope: no other branch's or (instructor)
-    other teachers' cohorts."""
+    other teachers' cohorts. A cohort the student was removed from is listed muted (`removed_at`,
+    the reason), for the user who may see removed rows; it is not counted."""
     status = (await student_statuses(db, [student.id]))[student.id]
     rows = await db.execute(
         select(Enrollment, Cohort, Course.name)
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
         .join(Course, Course.id == Cohort.course_id)
-        .where(Enrollment.student_id == student.id, *cohort_filters(p))
-        .order_by(Enrollment.enrolled_at.desc())
+        .where(
+            Enrollment.student_id == student.id,
+            *cohort_filters(p),
+            *([Enrollment.live()] if is_instructor(p) else []),
+        )
+        .order_by(Enrollment.removed_at.is_not(None), Enrollment.enrolled_at.desc())
     )
     history = [
         {
@@ -137,10 +149,13 @@ async def _detail(db: AsyncSession, p: Principal, student: Student, branch: str)
             "enrolled_at": e.enrolled_at,
             "needs_review": e.needs_review,
             "review_reason": e.review_reason,
+            "removed_at": e.removed_at,
+            "remove_reason": reason_label(e.remove_reason),
         }
         for e, c, course in rows.all()
     ]
-    return {**_out(student, branch, status, len(history)), "enrollments": history}
+    live = sum(1 for h in history if h["removed_at"] is None)
+    return {**_out(student, branch, status, live), "enrollments": history}
 
 
 def _student_where(
@@ -158,6 +173,7 @@ def _student_where(
             exists().where(
                 Enrollment.student_id == Student.id,
                 Enrollment.donor_id == donor_id,
+                Enrollment.live(),
                 Enrollment.cohort_id.in_(select(Cohort.id).where(*cohort_filters(p))),
             )
         )
@@ -166,6 +182,7 @@ def _student_where(
             exists().where(
                 Enrollment.student_id == Student.id,
                 Enrollment.not_paying,
+                Enrollment.live(),
                 Enrollment.cohort_id.in_(select(Cohort.id).where(*cohort_filters(p))),
             )
         )
@@ -368,20 +385,28 @@ async def update_student(
 
 @router.delete("/{student_id}", status_code=204)
 async def delete_student(student_id: uuid.UUID, p: Change, db: DB) -> None:
+    """A student still in a cohort, or with a payment or a certificate, stays. The cohorts they
+    were removed from (a duplicate, say) go with them: those rows are deleted for good."""
     student, _ = await _load(db, p, student_id)
     snapshot, branch_id = _snapshot(student), student.branch_id
     try:
         async with db.begin_nested():
+            gone = await db.execute(
+                delete(Enrollment).where(
+                    Enrollment.student_id == student.id, Enrollment.removed_at.is_not(None)
+                )
+            )
             await db.delete(student)
             await db.flush()
     except IntegrityError as exc:
         raise DomainError(STUDENT_IN_USE) from exc
+    removed = int(gone.rowcount or 0)  # type: ignore[attr-defined]
     await record(
         db,
         p.id,
         "student.delete",
         "student",
         student_id,
-        diff_of(snapshot, {}),
+        {**diff_of(snapshot, {}), **({"removed_enrollments": [removed, None]} if removed else {})},
         branch_id=branch_id,
     )

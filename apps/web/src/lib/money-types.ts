@@ -14,6 +14,8 @@ export type PaymentRow = {
   phone: string | null;
   cohort_id: string;
   cohort_code: string;
+  /** The student was removed from the cohort; the payment itself stays. */
+  enrollment_removed?: boolean;
   course_name: string;
   branch_id: string;
   branch_name: string;

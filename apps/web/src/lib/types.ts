@@ -205,6 +205,8 @@ export type EnrollmentRow = {
   expel_reject_reason: string | null;
   /** set by the create response when this enrollment took the cohort over its seats */
   over_capacity?: Fill | null;
+  /** Enrolling a removed student brings the old row back. */
+  restored?: boolean;
 };
 
 /** A pending expel request (the Today panel); `debt` only for who sees payments. */
@@ -247,6 +249,9 @@ export type StudentDetail = StudentRow & {
     enrolled_at: string;
     needs_review: boolean;
     review_reason: string | null;
+    /** Removed from that cohort (listed muted, not counted) and why. */
+    removed_at?: string | null;
+    remove_reason?: string | null;
   }[];
 };
 

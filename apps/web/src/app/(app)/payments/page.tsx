@@ -242,6 +242,7 @@ function PaymentsList({ rows, canPay, a }: { rows: PaymentRow[]; canPay: boolean
                   <Link className="text-brand-text" href={`/cohorts/${p.cohort_id}`}>
                     {p.cohort_code}
                   </Link>
+                  {p.enrollment_removed && <div className="text-xs text-default-500">студент удалён из потока</div>}
                 </td>
                 <td className="px-4 py-3">{p.month_no}</td>
                 <td className="whitespace-nowrap px-4 py-3 font-medium">{formatPrice(p.amount)}</td>
@@ -272,6 +273,7 @@ function PaymentsList({ rows, canPay, a }: { rows: PaymentRow[]; canPay: boolean
                 {p.cohort_code}
               </Link>{" "}
               · месяц {p.month_no} · {methodLabel(p.method)}
+              {p.enrollment_removed && <div className="text-xs">студент удалён из потока</div>}
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
               <div>

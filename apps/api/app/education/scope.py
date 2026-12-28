@@ -111,6 +111,7 @@ def student_filters(p: Principal) -> list[ColumnElement[bool]]:
             exists().where(
                 Enrollment.student_id == Student.id,
                 Enrollment.cohort_id.in_(select(Cohort.id).where(Cohort.instructor_id == p.id)),
+                Enrollment.live(),
             )
         )
     return where

@@ -184,6 +184,7 @@ def graduate_where(
     """The one `where` of graduates: the dashboard count, both lists and the Excel files."""
     where: list[ColumnElement[bool]] = [
         Enrollment.status == GRADUATE,
+        Enrollment.live(),
         *scope.cohort,
         *_in_period(Cohort.end_date, since, until),
     ]
@@ -498,7 +499,7 @@ async def by_course(
             select(Cohort.course_id, func.count(func.distinct(Enrollment.student_id)))
             .select_from(Enrollment)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
-            .where(Enrollment.status != EXPELLED, *scope.cohort)
+            .where(Enrollment.status != EXPELLED, Enrollment.live(), *scope.cohort)
             .group_by(Cohort.course_id)
         )
     ).all()
@@ -632,6 +633,7 @@ async def master_rows(
             .where(
                 Enrollment.cohort_id.in_(ids),
                 Enrollment.status != EXPELLED,
+                Enrollment.live(),
                 Payment.status == CONFIRMED,
                 Payment.month_no.in_((1, 2, 3)),
             )
@@ -642,7 +644,7 @@ async def master_rows(
     grads = (
         await db.execute(
             select(Enrollment.cohort_id, func.count(), func.count().filter(employed_expr()))
-            .where(Enrollment.cohort_id.in_(ids), Enrollment.status == GRADUATE)
+            .where(Enrollment.cohort_id.in_(ids), Enrollment.status == GRADUATE, Enrollment.live())
             .group_by(Enrollment.cohort_id)
         )
     ).all()

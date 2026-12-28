@@ -37,6 +37,7 @@ import type { CohortRow, EnrollmentRow } from "@/lib/types";
 import { useOverlayMotion } from "@/lib/motion";
 import { lazyModal } from "@/lib/lazy-modal";
 import { NO_WHY, RemoveReason, whyBody, whyReady } from "./RemoveReason";
+import { RemovedList } from "./RemovedList";
 
 const EnrollModal = lazyModal(() => import("./modals").then((m) => m.EnrollModal));
 const NewStudentModal = lazyModal(() => import("@/components/NewStudentModal").then((m) => m.NewStudentModal));
@@ -74,8 +75,7 @@ type Skipped = { id: string; student_name: string; code: string };
 
 // why the bulk removal left a row, in fewer words than the single removal's error
 const SKIP_WHY: Record<string, string> = {
-  enrollment_has_payments: "есть оплаты, можно только отчислить",
-  enrollment_has_certificate: "выдан сертификат",
+  already_removed: "уже убран из потока",
   enrollment_not_yours: "добавлен не вами",
   enrollment_has_records: "есть оплаты, отметки или статус от менеджера — обратитесь к менеджеру",
 };
@@ -188,6 +188,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
     mutationFn: (id: string) => api(`/api/v1/enrollments/${id}`, { method: "DELETE", params: whyBody(why) }),
     onSuccess: () => {
       void refresh();
+      if (seesMoney) void money.refetch();
       notify(instructor ? "Студент удалён" : "Студент убран из потока");
       setRemoving(null);
     },
@@ -215,6 +216,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       }),
     onSuccess: (done) => {
       void refresh();
+      if (seesMoney) void money.refetch();
       setPicked(new Set());
       setBulkRemoving(false);
       setSkipped(done.skipped);
@@ -227,6 +229,10 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
     },
   });
   const confirmBulk = useSubmit(() => bulkRemove.mutateAsync(), !whyReady(why) || pickedIds.length === 0);
+  // removal keeps the money: say how many of the picked students have paid
+  const paidCount = (rs: EnrollmentRow[]) => rs.filter((r) => Number(moneyOf.get(r.id)?.paid ?? 0) > 0).length;
+  const keepsPayments = (n: number) =>
+    n > 0 && <p className="mt-2 text-sm text-default-600">{`У ${n} ${n === 1 ? "студента" : "студентов"} есть оплаты — они сохранятся.`}</p>;
   const toggle = (id: string, on: boolean) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -584,6 +590,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           </ul>
         </>
       </QueryState>
+      <RemovedList canRestore={canChange && !instructor && cohort.status !== "отменён" && cohort.status !== "завершён"} cohort={cohort} />
 
       {dating && (
         <EnrollDateModal
@@ -625,7 +632,8 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
         >
           {instructor
             ? `${removing.student_name} будет удалён из потока ${cohort.code}. Если он больше нигде не учится, его карточка тоже удалится.`
-            : `${removing.student_name} будет убран из потока ${cohort.code}. Сам студент останется в списке студентов.`}
+            : `${removing.student_name} будет убран из потока ${cohort.code}. Вернуть его можно из списка «Удалённые».`}
+          {!instructor && keepsPayments(paidCount([removing]))}
           <RemoveReason value={why} onChange={setWhy} />
         </ConfirmModal>
       )}
@@ -643,8 +651,9 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           <p>
             {instructor
               ? `Будут удалены из потока ${cohort.code}. Карточка студента, который больше нигде не учится, тоже удалится.`
-              : `Будут убраны из потока ${cohort.code}. Сами студенты останутся в списке студентов.`}
+              : `Будут убраны из потока ${cohort.code}. Вернуть их можно из списка «Удалённые».`}
           </p>
+          {!instructor && keepsPayments(paidCount(pickedRows))}
           <ul className="mt-2 max-h-40 list-disc overflow-y-auto break-words pl-5 text-sm">
             {pickedRows.map((r) => (
               <li key={r.id}>{r.student_name}</li>

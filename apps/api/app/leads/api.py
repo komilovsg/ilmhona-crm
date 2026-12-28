@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.log import diff_of, record
 from app.auth.deps import Principal, require_csrf_header
 from app.cohorts import status as cohort_status
+from app.cohorts.removal import restore
 from app.core.db import DB
 from app.core.errors import FORBIDDEN, NOT_FOUND, VALIDATION_FAILED, DomainError
 from app.core.paging import Page, PageSize
@@ -609,15 +610,18 @@ async def _enroll(
 ) -> dict[str, Any]:
     existing = (
         await db.execute(
-            select(Enrollment).where(
-                Enrollment.cohort_id == cohort.id, Enrollment.student_id == student.id
-            )
+            select(Enrollment)
+            .where(Enrollment.cohort_id == cohort.id, Enrollment.student_id == student.id)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if existing is not None:
+        restored = existing.removed_at is not None
+        if restored:  # removed from this cohort before: the old row comes back as it was
+            await restore(db, p.id, existing, student.full_name, cohort)
         return {
             "id": existing.id, "cohort_id": cohort.id, "cohort_code": cohort.code, "new": False,
-            "over_capacity": None,
+            "over_capacity": None, "restored": restored,
         }  # fmt: skip
     over = over_capacity_of(
         (await cohort_enrolled(db, [cohort.id]))[cohort.id] + 1, cohort.capacity
