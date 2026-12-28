@@ -174,7 +174,7 @@ export function EnrollModal({ cohort, onClose }: { cohort: CohortRow; onClose: (
       api<EnrollmentRow>(`/api/v1/cohorts/${cohort.id}/enrollments`, { method: "POST", body: { ...body, ...funded, ...dated } }),
     onSuccess: (row) => {
       void refresh();
-      notify(`Студент зачислен${overToast(row.over_capacity)}`);
+      notify(`${row.restored ? "Студент возвращён в поток" : "Студент зачислен"}${overToast(row.over_capacity)}`);
       onClose();
     },
   });

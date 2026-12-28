@@ -41,7 +41,7 @@ async def funding_counts(
         select(kind, func.count())
         .select_from(Enrollment)
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
-        .where(*cohort_where, Enrollment.status != EXPELLED)
+        .where(*cohort_where, Enrollment.status != EXPELLED, Enrollment.live())
         .group_by(kind)
     )
     got = dict(rows.all())
@@ -59,7 +59,9 @@ async def cohort_funding_counts(
     rows = await db.execute(
         select(Enrollment.cohort_id, kind, func.count())
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
-        .where(Enrollment.cohort_id.in_(cohort_ids), Enrollment.status != EXPELLED)
+        .where(
+            Enrollment.cohort_id.in_(cohort_ids), Enrollment.status != EXPELLED, Enrollment.live()
+        )
         .group_by(Enrollment.cohort_id, kind)
     )
     for cid, k, n in rows.all():
@@ -77,7 +79,7 @@ async def donor_report(
     donor_id: uuid.UUID | None = None,
 ) -> list[dict[str, Any]]:
     """One row per donor × cohort (donors by name, cohorts newest first)."""
-    where = [*cohort_where]
+    where = [*cohort_where, Enrollment.live()]
     if donor_id is not None:
         where.append(Enrollment.donor_id == donor_id)
     employed = exists().where(Employment.student_id == Enrollment.student_id)

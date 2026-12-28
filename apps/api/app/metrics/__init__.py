@@ -3,7 +3,8 @@ returns a count, a fill or a student status gets it from here; lists filter with
 expressions, so a list and a number can never disagree (#3, #22).
 
 Definitions:
-- enrolled (cohort fill) = enrollments not «отчислен»; fill = enrolled / capacity.
+- enrolled (cohort fill) = enrollments not «отчислен»; a removed enrollment (`Enrollment.live`)
+  counts nowhere; fill = enrolled / capacity.
 - student status (one per student, precedence): активный = has an active enrollment; else
   выпускник = has a graduate enrollment; else отчислен = has an expelled one; else
   «без зачисления» (no enrollment, or only «завершил»).
@@ -28,7 +29,9 @@ def student_status_expr() -> ColumnElement[str]:
     """SQL expression of a student's status, usable in select, where and group by."""
 
     def has(status: str) -> ColumnElement[bool]:
-        return exists().where(Enrollment.student_id == Student.id, Enrollment.status == status)
+        return exists().where(
+            Enrollment.student_id == Student.id, Enrollment.status == status, Enrollment.live()
+        )
 
     return case(
         (has("активный"), "активный"),
@@ -51,7 +54,11 @@ async def cohort_enrolled(db: AsyncSession, cohort_ids: list[uuid.UUID]) -> dict
         return {}
     rows = await db.execute(
         select(Enrollment.cohort_id, func.count())
-        .where(Enrollment.cohort_id.in_(cohort_ids), Enrollment.status != "отчислен")
+        .where(
+            Enrollment.cohort_id.in_(cohort_ids),
+            Enrollment.status != "отчислен",
+            Enrollment.live(),
+        )
         .group_by(Enrollment.cohort_id)
     )
     counts = {cid: n for cid, n in rows.all()}
@@ -94,7 +101,7 @@ async def enrollment_counts(db: AsyncSession, where: list[ColumnElement[bool]]) 
     rows = await db.execute(
         select(Enrollment.status, func.count())
         .join(Cohort, Cohort.id == Enrollment.cohort_id)
-        .where(*where)
+        .where(Enrollment.live(), *where)
         .group_by(Enrollment.status)
     )
     counts = dict.fromkeys(ENROLLMENT_STATUSES, 0)

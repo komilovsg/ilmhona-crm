@@ -99,7 +99,7 @@ async def enrollment_attendance(
         .group_by(Enrollment.id)
     )
     if cohort_id is not None:
-        query = query.where(Enrollment.cohort_id == cohort_id)
+        query = query.where(Enrollment.cohort_id == cohort_id, Enrollment.live())
     if enrollment_ids is not None:
         query = query.where(Enrollment.id.in_(enrollment_ids))
     rows = await db.execute(query)
@@ -181,6 +181,7 @@ def lesson_marks_query(where: list[ColumnElement[bool]]) -> Any:
             and_(
                 Enrollment.cohort_id == Lesson.cohort_id,
                 Enrollment.status != EXPELLED,
+                Enrollment.live(),
                 enrolled_by(),
             ),
         )

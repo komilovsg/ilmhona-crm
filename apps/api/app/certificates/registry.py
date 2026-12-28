@@ -169,7 +169,7 @@ async def check(
         await db.execute(
             select(Enrollment, Student.full_name)
             .join(Student, Student.id == Enrollment.student_id)
-            .where(Enrollment.cohort_id == cohort_id)
+            .where(Enrollment.cohort_id == cohort_id, Enrollment.live())
             .order_by(Student.full_name, Enrollment.id)
         )
     ).all()
@@ -238,7 +238,7 @@ async def preview_one(
     Writes nothing: no number, no row, no audit entry."""
     cohort, course = await _cohort(db, p, cohort_id)
     enrollment = await db.get(Enrollment, enrollment_id)
-    if enrollment is None or enrollment.cohort_id != cohort.id:
+    if enrollment is None or enrollment.cohort_id != cohort.id or enrollment.removed_at:
         raise DomainError(NOT_FOUND)
     if template_id is not None:
         template = await chosen_template(db, template_id)
@@ -373,7 +373,9 @@ async def issue_batch(cohort_id: uuid.UUID, body: IssueBatch, p: Change, db: DB)
     custom = clean_custom(body.custom)
     ids = sorted(set(body.enrollment_ids))
     locked = await _lock(db, ids)
-    if len(locked) != len(ids) or any(e.cohort_id != cohort.id for e in locked.values()):
+    if len(locked) != len(ids) or any(
+        e.cohort_id != cohort.id or e.removed_at for e in locked.values()
+    ):
         raise DomainError(NOT_FOUND)
     if issued := await _already_issued(db, ids):
         raise DomainError(CERT_ALREADY_ISSUED, enrollment_ids=sorted(issued))
@@ -413,7 +415,7 @@ async def issue_one(enrollment_id: uuid.UUID, body: IssueOne, p: Change, db: DB)
             select(Cohort, Course)
             .join(Enrollment, Enrollment.cohort_id == Cohort.id)
             .join(Course, Course.id == Cohort.course_id)
-            .where(Enrollment.id == enrollment_id)
+            .where(Enrollment.id == enrollment_id, Enrollment.live())
         )
     ).first()
     if found is None:

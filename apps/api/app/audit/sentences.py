@@ -623,7 +623,27 @@ def sentence(
         if cert := _pair(e.diff.get("lost_certificate"))[0]:
             lost.append(f"сертификат {cert}")
         tail = f"; потеряно: {', '.join(lost)}" if lost else ""
-        return f"{who}: студент {student} убран из потока {cohort}{tail}"
+        why = ""
+        if reason := _pair(e.diff.get("reason"))[1]:
+            why = f"; причина: {reason}"
+        if note := _pair(e.diff.get("note"))[1]:
+            why += f" («{note}»)"
+        return f"{who}: студент {student} убран из потока {cohort}{why}{tail}"
+    if a == "enrollment.remove":
+        student, cohort = _pair(e.diff.get("student"))[1], _pair(e.diff.get("cohort"))[1]
+        why = ""
+        if reason := _pair(e.diff.get("reason"))[1]:
+            why = f"; причина: {reason}"
+        if note := _pair(e.diff.get("note"))[1]:
+            why += f" («{note}»)"
+        if paid := _pair(e.diff.get("payments"))[1]:
+            why += f"; оплаты сохранены: {paid}"
+        return f"{who}: студент {student} убран из потока {cohort}{why}"
+    if a == "enrollment.restore":
+        student, cohort = _pair(e.diff.get("student"))[1], _pair(e.diff.get("cohort"))[1]
+        over = _pair(e.diff.get("over_capacity"))[1]
+        tail = f" — сверх плана: {over['enrolled']} из {over['capacity']}" if over else ""
+        return f"{who}: студент {student} возвращён в поток {cohort}{tail}"
     if a in ("certificate.issue", "certificate.reissue", "certificate.revoke", "certificate.pdf"):
         student, cohort = _pieces(lab)
         number = _pair(e.diff.get("number"))[1]

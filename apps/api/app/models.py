@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    ColumnElement,
     Date,
     DateTime,
     FetchedValue,
@@ -334,6 +335,19 @@ class Enrollment(Versioned, Legacy, Base):
     )
     expel_rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expel_reject_reason: Mapped[str | None] = mapped_column(Text)
+    # taken out of the cohort (soft): payments, marks and the grade stay, a restore clears these
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    removed_by: Mapped[UUID | None] = mapped_column(
+        PG_UUID, ForeignKey("app_user.id", ondelete="SET NULL")
+    )
+    remove_reason: Mapped[str | None] = mapped_column(Text)  # code of REMOVE_REASONS
+    remove_note: Mapped[str | None] = mapped_column(Text)
+
+    @classmethod
+    def live(cls) -> ColumnElement[bool]:
+        """Not removed from its cohort. Every list, count, eligibility and owed-money figure
+        reads only these rows; payments already received stay in the money totals."""
+        return cls.removed_at.is_(None)
 
 
 class Attendance(Base):

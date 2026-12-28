@@ -57,7 +57,7 @@ async def test_bug_24_instructor_cannot_remove_a_row_a_manager_set_status_on(
     assert (await admin.patch(f"{E}/{added['id']}", json={"status": status})).status_code == 200
     listed = (await ins.get(f"{C}/{cohort['id']}/enrollments")).json()
     assert [(x["created_by_me"], x["deletable"]) for x in listed] == [(True, False)]
-    r = await ins.delete(f"{E}/{added['id']}")
+    r = await ins.delete(f"{E}/{added['id']}?reason=mistake")
     assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_records")
     assert await sql("SELECT status FROM enrollment WHERE id = :i", i=added["id"]) == [(status,)]
 
@@ -90,7 +90,7 @@ async def test_bug_24_instructor_cannot_erase_a_graduate_with_certificate_and_jo
         "WHERE id = :i",
         i=eid,
     )
-    r = await ins.delete(f"{E}/{eid}")
+    r = await ins.delete(f"{E}/{eid}?reason=mistake")
     assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_records")
     (row,) = await sql(
         "SELECT e.certificate_no IS NOT NULL, j.enrollment_id FROM enrollment e "
@@ -111,7 +111,7 @@ async def test_bug_24_instructor_cannot_unlink_a_job_from_an_active_row(
     assert (await admin.patch(f"{E}/{eid}", json={"status": "активный"})).status_code == 200
     listed = (await ins.get(f"{C}/{cohort['id']}/enrollments")).json()
     assert [x["deletable"] for x in listed] == [False]
-    r = await ins.delete(f"{E}/{eid}")
+    r = await ins.delete(f"{E}/{eid}?reason=mistake")
     assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_records")
     assert [str(e) for (e,) in await sql("SELECT enrollment_id FROM employment")] == [eid]
 
@@ -129,7 +129,7 @@ async def test_bug_24_instructor_delete_waits_for_a_payment_in_flight(
         d=today(),
     )
     try:
-        delete = asyncio.create_task(ins.delete(f"{E}/{added['id']}"))
+        delete = asyncio.create_task(ins.delete(f"{E}/{added['id']}?reason=mistake"))
         await asyncio.sleep(0.3)
         assert not delete.done()  # blocked on the payment's lock of the enrollment row
         await other.commit()
@@ -152,7 +152,7 @@ async def test_bug_24_instructor_delete_keeps_a_student_enrolled_meanwhile(
         s=added["student_id"],
     )
     try:
-        delete = asyncio.create_task(ins.delete(f"{E}/{added['id']}"))
+        delete = asyncio.create_task(ins.delete(f"{E}/{added['id']}?reason=mistake"))
         await asyncio.sleep(0.3)
         assert not delete.done()  # blocked on the student row
         await other.commit()

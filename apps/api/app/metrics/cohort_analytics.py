@@ -189,7 +189,7 @@ async def cohort_analytics(
         await db.execute(
             select(Enrollment, Student)
             .join(Student, Student.id == Enrollment.student_id)
-            .where(Enrollment.cohort_id == cohort.id)
+            .where(Enrollment.cohort_id == cohort.id, Enrollment.live())
             .order_by(Student.full_name, Enrollment.id)
         )
     ).all()

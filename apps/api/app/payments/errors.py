@@ -19,6 +19,9 @@ IDEMPOTENCY_KEY_REUSED = errors.define(
 ENROLLMENT_HAS_PAYMENTS = errors.define(
     "enrollment_has_payments", 409, "The enrollment has payments"
 )
+PAYMENT_ENROLLMENT_REMOVED = errors.define(
+    "payment_enrollment_removed", 409, "The student was removed from the cohort: no new payment"
+)
 # a discount needs a reason: the payment's note (the form's «Заметка»)
 DISCOUNT_REASON_REQUIRED = errors.define(
     "discount_reason_required", 422, "A discount needs a reason in the note"

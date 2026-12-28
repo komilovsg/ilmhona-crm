@@ -83,6 +83,7 @@ from app.payments.errors import (
     MONTH_OVERPAID,
     PAYMENT_AMOUNT_ZERO,
     PAYMENT_CONFIRMED,
+    PAYMENT_ENROLLMENT_REMOVED,
     PAYMENT_MONTH_INVALID,
 )
 from app.payments.followup import (
@@ -100,6 +101,7 @@ router = APIRouter(
 
 METHODS = ("alif", "payvand", "наличные")
 METHOD_LABELS = {"alif": "Alif", "payvand": "Payvand", "наличные": "Наличные"}
+REMOVED_MARK = " (студент удалён из потока)"
 MIN_DATE, MAX_DATE = date(2020, 1, 1), date(2035, 12, 31)
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -171,7 +173,15 @@ Confirmer = aliased(AppUser)
 def _select() -> Any:
     return (
         payment_joined(
-            select(Payment, Student, Cohort, Course.name, Branch.name, Confirmer.full_name)
+            select(
+                Payment,
+                Student,
+                Cohort,
+                Course.name,
+                Branch.name,
+                Confirmer.full_name,
+                Enrollment.removed_at,
+            )
         )
         .join(Course, Course.id == Cohort.course_id)
         .join(Branch, Branch.id == Cohort.branch_id)
@@ -180,8 +190,16 @@ def _select() -> Any:
 
 
 def _out(
-    pay: Payment, student: Student, cohort: Cohort, course: str, branch: str, confirmer: str | None
+    pay: Payment,
+    student: Student,
+    cohort: Cohort,
+    course: str,
+    branch: str,
+    confirmer: str | None,
+    removed_at: datetime | None = None,
 ) -> dict[str, Any]:
+    """A payment of a student removed from the cohort stays (the money came in), marked
+    `enrollment_removed` («студент удалён из потока»)."""
     return {
         "id": pay.id,
         "version": pay.version,
@@ -206,6 +224,7 @@ def _out(
         "discount_percent": pay.discount_percent,
         "discount_amount": pay.discount_amount,
         "created_at": pay.created_at,
+        "enrollment_removed": removed_at is not None,
     }
 
 
@@ -323,7 +342,7 @@ PAYMENT_COLUMNS: list[Col[dict[str, Any]]] = [
     Col("Дата", lambda r: r["paid_at"], "date"),
     Col("Студент", lambda r: r["student_name"]),
     Col("Телефон", lambda r: r["phone"]),
-    Col("Поток", lambda r: r["cohort_code"]),
+    Col("Поток", lambda r: r["cohort_code"] + (REMOVED_MARK if r["enrollment_removed"] else "")),
     Col("Курс", lambda r: r["course_name"]),
     Col("Филиал", lambda r: r["branch_name"]),
     Col("Месяц", lambda r: r["month_no"], "int"),
@@ -743,7 +762,11 @@ async def cohort_payments(cohort_id: uuid.UUID, p: View, db: DB) -> dict[str, An
         raise DomainError(NOT_FOUND)
     check_cohort_visible(p, cohort)
     enrollments = (
-        (await db.execute(select(Enrollment).where(Enrollment.cohort_id == cohort.id)))
+        (
+            await db.execute(
+                select(Enrollment).where(Enrollment.cohort_id == cohort.id, Enrollment.live())
+            )
+        )
         .scalars()
         .all()
     )
@@ -1106,6 +1129,8 @@ async def hold_month(body: HoldIn, p: Change, db: DB) -> dict[str, Any]:
     # key share first: waits for a create of this enrollment (it locks the enrollment, then
     # drops the creator's hold) instead of deadlocking with it
     enrollment, cohort = await _enrollment(db, p, body.enrollment_id, key_share=True)
+    if enrollment.removed_at is not None:
+        raise DomainError(PAYMENT_ENROLLMENT_REMOVED)
     await _check_known_month(db, enrollment.id, cohort, body.month_no)
     now = clock.now()
     await db.execute(
@@ -1165,6 +1190,8 @@ async def create_payment(body: PaymentIn, response: Response, p: Change, db: DB)
     existing = await _by_key(db, body.idempotency_key)
     if existing is None:
         enrollment, cohort = await _enrollment(db, p, body.enrollment_id, for_update=True)
+        if enrollment.removed_at is not None:  # no new money for a student taken out
+            raise DomainError(PAYMENT_ENROLLMENT_REMOVED)
         if enrollment.donor_id is not None:
             raise DomainError(PAYMENT_DONOR_FUNDED)
         if enrollment.not_paying:

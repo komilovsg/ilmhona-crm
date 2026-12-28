@@ -35,6 +35,8 @@ const ACTIONS: Record<string, string> = {
   "enrollment.update": "Статус зачисления",
   "enrollment.date": "Дата зачисления",
   "enrollment.delete": "Студент убран из потока",
+  "enrollment.remove": "Студент убран из потока (можно вернуть)",
+  "enrollment.restore": "Студент возвращён в поток",
   "cohort.create": "Поток создан",
   "cohort.update": "Поток изменён",
   "cohort.cancel": "Поток отменён",
