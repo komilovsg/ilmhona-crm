@@ -623,7 +623,12 @@ def sentence(
         if cert := _pair(e.diff.get("lost_certificate"))[0]:
             lost.append(f"сертификат {cert}")
         tail = f"; потеряно: {', '.join(lost)}" if lost else ""
-        return f"{who}: студент {student} убран из потока {cohort}{tail}"
+        why = ""
+        if reason := _pair(e.diff.get("reason"))[1]:
+            why = f"; причина: {reason}"
+        if note := _pair(e.diff.get("note"))[1]:
+            why += f" («{note}»)"
+        return f"{who}: студент {student} убран из потока {cohort}{why}{tail}"
     if a in ("certificate.issue", "certificate.reissue", "certificate.revoke", "certificate.pdf"):
         student, cohort = _pieces(lab)
         number = _pair(e.diff.get("number"))[1]

@@ -25,6 +25,9 @@ ENROLLMENT_HAS_RECORDS = errors.define(
     409,
     "The enrollment has payments, marks, grades, a job or a status set by a manager",
 )
+ENROLLMENT_HAS_CERTIFICATE = errors.define(
+    "enrollment_has_certificate", 409, "A certificate was issued for the enrollment"
+)
 # params: cohort (code of the cohort that holds the room), date, start, end
 ROOM_BUSY = errors.define("room_busy", 409, "Room is busy at that time (#7)")
 # params: cohort (code, or «другого филиала» for a cohort the user's branch does not hold), date,

@@ -201,7 +201,7 @@ async def test_enrollment_with_payments_cannot_be_deleted(admin: httpx.AsyncClie
     cohort = await running_cohort(admin)
     e = await enroll(admin, cohort, "Платил")
     await pay(admin, e)
-    r = await admin.delete(f"{E}/{e}")
+    r = await admin.delete(f"{E}/{e}?reason=mistake")
     assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_payments")
     assert (await sql("SELECT count(*) FROM enrollment"))[0][0] == 1
 
@@ -218,7 +218,7 @@ async def test_deleting_an_enrollment_names_the_lost_marks_and_grade(
         l=lesson,
         e=e,
     )
-    assert (await admin.delete(f"{E}/{e}")).status_code == 204
+    assert (await admin.delete(f"{E}/{e}?reason=mistake")).status_code == 204
     log = (await admin.get("/api/v1/audit", params={"action": "enrollment.delete"})).json()
     text = log["items"][0]["text"]
     assert "убран из потока" in text and "1 отметка посещаемости" in text and "оценки" in text

@@ -13,6 +13,7 @@ export function ConfirmModal({
   confirmLabel,
   danger = false,
   isLoading = false,
+  isDisabled = false,
   onConfirm,
   onClose,
 }: {
@@ -22,6 +23,7 @@ export function ConfirmModal({
   confirmLabel: string;
   danger?: boolean;
   isLoading?: boolean;
+  isDisabled?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -32,7 +34,7 @@ export function ConfirmModal({
           <Button variant="light" onPress={onClose}>
             Отмена
           </Button>
-          <LoadingButton color={danger ? "danger" : "primary"} isLoading={isLoading} onPress={onConfirm}>
+          <LoadingButton color={danger ? "danger" : "primary"} isDisabled={isDisabled} isLoading={isLoading} onPress={onConfirm}>
             {confirmLabel}
           </LoadingButton>
         </>

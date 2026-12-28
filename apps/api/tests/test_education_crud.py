@@ -290,7 +290,9 @@ async def test_enrollment_flow_soft_capacity_and_new_student(
             f"/api/v1/enrollments/{second.json()['id']}", json={"status": "нет такого"}
         )
     ).status_code == 422
-    assert (await admin.delete(f"/api/v1/enrollments/{second.json()['id']}")).status_code == 204
+    assert (
+        await admin.delete(f"/api/v1/enrollments/{second.json()['id']}?reason=mistake")
+    ).status_code == 204
     # a manager without `students` change cannot create a student through enrollment
     mgr = await login_as(
         "only_cohorts", await make_role("Только потоки", {"cohorts": "change"}), branch="Душанбе"
@@ -404,7 +406,7 @@ async def test_every_write_is_audited(admin: httpx.AsyncClient) -> None:
     await admin.patch(f"/api/v1/enrollments/{enr['id']}", json={"status": "выпускник"})
     await admin.patch(f"{C}/{cohort['id']}", json={"capacity": 12})
     await admin.post(f"{C}/{cohort['id']}/cancel")
-    await admin.delete(f"/api/v1/enrollments/{enr['id']}")
+    await admin.delete(f"/api/v1/enrollments/{enr['id']}?reason=mistake")
     await admin.patch(f"{S}/{student['id']}", json={"full_name": "S2"})
     await admin.delete(f"{S}/{student['id']}")
     actions = {a for (a,) in await sql("SELECT action FROM audit_log")}

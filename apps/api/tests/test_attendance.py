@@ -433,12 +433,12 @@ async def test_bug_24_instructor_adds_new_students_to_own_cohort_and_removes_onl
         assert r.status_code == 403, r.text
 
     # another instructor of the same branch does not see it
-    assert (await other.delete(f"{E}/{eid}")).status_code == 404
+    assert (await other.delete(f"{E}/{eid}?reason=mistake")).status_code == 404
     listed = (await ins.get(f"{C}/{mine['id']}/enrollments")).json()
     assert [x["deletable"] for x in listed] == [True]
 
     # own, clean: removed, and the student they created goes with it
-    assert (await ins.delete(f"{E}/{eid}")).status_code == 204
+    assert (await ins.delete(f"{E}/{eid}?reason=mistake")).status_code == 204
     assert await sql("SELECT 1 FROM student WHERE id = :i", i=added["student_id"]) == []
     actions = [a for (a,) in await sql("SELECT action FROM audit_log WHERE user_id = :u", u=me)]
     assert {"enrollment.delete", "student.delete"} <= set(actions)
@@ -470,12 +470,12 @@ async def test_bug_24_instructor_adds_new_students_to_own_cohort_and_removes_onl
     listed = (await ins.get(f"{C}/{mine['id']}/enrollments")).json()
     assert [x["deletable"] for x in listed] == [False, False, False]
     for e in (marked, graded, paid):
-        r = await ins.delete(f"{E}/{e}")
+        r = await ins.delete(f"{E}/{e}?reason=mistake")
         assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_records")
 
     # one a manager added: not theirs
     by_admin = await enroll(admin, mine, "От менеджера")
-    r = await ins.delete(f"{E}/{by_admin}")
+    r = await ins.delete(f"{E}/{by_admin}?reason=mistake")
     assert (r.status_code, r.json()["code"]) == (403, "enrollment_not_yours")
     assert (await sql("SELECT count(*) FROM enrollment WHERE cohort_id = :c", c=mine["id"]))[0][
         0
@@ -494,7 +494,7 @@ async def test_bug_24_instructor_removal_keeps_a_student_held_elsewhere(
         f"{C}/{theirs['id']}/enrollments", json={"student_id": added["student_id"]}
     )
     assert r.status_code == 201
-    assert (await ins.delete(f"{E}/{added['id']}")).status_code == 204
+    assert (await ins.delete(f"{E}/{added['id']}?reason=mistake")).status_code == 204
     # enrolled elsewhere too: the student stays
     assert len(await sql("SELECT 1 FROM student WHERE id = :i", i=added["student_id"])) == 1
 
@@ -513,7 +513,7 @@ async def test_manager_enroll_fills_created_by(
     )
     assert (str(row[0]), str(row[1])) == (me, me)
     # a manager still removes any enrollment; the student stays
-    assert (await admin.delete(f"{E}/{r.json()['id']}")).status_code == 204
+    assert (await admin.delete(f"{E}/{r.json()['id']}?reason=mistake")).status_code == 204
     assert len(await sql("SELECT 1 FROM student WHERE id = :i", i=r.json()["student_id"])) == 1
 
 

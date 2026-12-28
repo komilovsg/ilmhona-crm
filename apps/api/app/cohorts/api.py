@@ -13,7 +13,14 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import ColumnElement, delete, exists, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,6 +64,7 @@ from app.education.errors import (
     COHORT_NOT_DONE,
     ENROLLED_ON_FUTURE,
     ENROLLED_ON_HAS_MARKS,
+    ENROLLMENT_HAS_CERTIFICATE,
     ENROLLMENT_HAS_RECORDS,
     ENROLLMENT_NOT_YOURS,
     EXPEL_ALREADY_REQUESTED,
@@ -96,6 +104,7 @@ from app.models import (
     AppUser,
     Attendance,
     Branch,
+    Certificate,
     Cohort,
     CohortDonor,
     Course,
@@ -109,6 +118,7 @@ from app.models import (
     Student,
 )
 from app.payments.api import can_view_payments
+from app.payments.errors import ENROLLMENT_HAS_PAYMENTS
 from app.permissions import allows
 
 router = APIRouter(prefix="/api/v1", tags=["cohorts"], dependencies=[Depends(require_csrf_header)])
@@ -261,6 +271,31 @@ class EnrollmentDate(Strict):
 class EnrollmentDates(Strict):
     enrollment_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=500)]
     enrolled_on: Day
+
+
+# why a student is taken out of a cohort; the label is what the audit log keeps
+REMOVE_REASONS = {
+    "duplicate": "Дубликат",
+    "stopped": "Больше не ходит",
+    "mistake": "Добавлен по ошибке",
+    "moved": "Перевёлся в другой поток",
+    "other": "Другое",
+}
+RemoveReason = Literal["duplicate", "stopped", "mistake", "moved", "other"]
+RemoveNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+
+
+class EnrollmentsRemove(Strict):
+    ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=200)]
+    reason: RemoveReason
+    note: RemoveNote | None = None
+
+    @field_validator("ids")
+    @classmethod
+    def _unique(cls, ids: list[uuid.UUID]) -> list[uuid.UUID]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("ids repeat")
+        return ids
 
 
 class EnrollmentReview(Strict):
@@ -1769,23 +1804,92 @@ async def set_enrollment_dates(
     return {"updated": changed}
 
 
+def _why(reason: RemoveReason, note: str | None) -> dict[str, Any]:
+    """The audit fields of a removal; «Другое» says nothing without a comment."""
+    if reason == "other" and not note:
+        raise DomainError(VALIDATION_FAILED).for_field("note", "missing")
+    why: dict[str, Any] = {"reason": [None, REMOVE_REASONS[reason]]}
+    if note:
+        why["note"] = [None, note]
+    return why
+
+
+@router.post("/cohorts/{cohort_id}/enrollments/remove")
+async def remove_enrollments(
+    cohort_id: uuid.UUID, body: EnrollmentsRemove, p: Enroller, db: DB
+) -> dict[str, Any]:
+    """Many removals from one cohort. A foreign id refuses the whole batch; a row that may not
+    be removed stays and is listed in `skipped` with the code a single removal would answer."""
+    why = _why(body.reason, body.note)
+    cohort = await _load(db, p, cohort_id)
+    # all locks up front, in id order, so two calls at once cannot deadlock
+    rows = (
+        await db.execute(
+            select(Enrollment, Student)
+            .join(Student, Student.id == Enrollment.student_id)
+            .where(Enrollment.cohort_id == cohort.id, Enrollment.id.in_(body.ids))
+            .order_by(Enrollment.id)
+            .with_for_update(of=[Enrollment, Student])
+        )
+    ).all()
+    if len(rows) != len(body.ids):
+        raise DomainError(NOT_FOUND)
+    removed = 0
+    skipped: list[dict[str, Any]] = []
+    for enrollment, student in rows:
+        skip = {"id": enrollment.id, "student_name": student.full_name}
+        try:
+            # refuses before it changes anything, so the other rows go on
+            await _remove(db, p, enrollment, student, cohort, why)
+        except DomainError as e:
+            skipped.append({**skip, "code": e.error.code})
+        else:
+            removed += 1
+    return {"removed": removed, "skipped": skipped}
+
+
 @router.delete("/enrollments/{enrollment_id}", status_code=204)
-async def remove_enrollment(enrollment_id: uuid.UUID, p: Enroller, db: DB) -> None:
+async def remove_enrollment(
+    enrollment_id: uuid.UUID,
+    p: Enroller,
+    db: DB,
+    reason: RemoveReason,
+    note: Annotated[RemoveNote | None, Query()] = None,
+) -> None:
+    why = _why(reason, note)
+    enrollment, student, cohort = await _enrollment(db, p, enrollment_id, lock=True)
+    await _remove(db, p, enrollment, student, cohort, why)
+
+
+async def _remove(
+    db: AsyncSession,
+    p: Principal,
+    enrollment: Enrollment,
+    student: Student,
+    cohort: Cohort,
+    why: dict[str, Any],
+) -> None:
+    """Removes one locked enrollment, or raises before changing anything."""
     if is_instructor(p):
-        await _remove_own(db, p, enrollment_id)
+        await _remove_own(db, p, enrollment, student, cohort, why)
         return
-    enrollment, student, cohort = await _enrollment(db, p, enrollment_id)
-    # payments block the delete (RESTRICT -> 409); marks and the grade go with it: say so
+    for blocker, error in (
+        (Payment, ENROLLMENT_HAS_PAYMENTS),
+        (Certificate, ENROLLMENT_HAS_CERTIFICATE),
+    ):
+        if await db.scalar(select(exists().where(blocker.enrollment_id == enrollment.id))):
+            raise DomainError(error)
+    # marks and the grade go with the enrollment: say so
     marks = (
         await db.execute(
             select(func.count())
             .select_from(Attendance)
-            .where(Attendance.enrollment_id == enrollment_id)
+            .where(Attendance.enrollment_id == enrollment.id)
         )
     ).scalar_one()
     graded = (
         await db.execute(
-            select(func.count()).select_from(Grade).where(Grade.enrollment_id == enrollment_id)
+            select(func.count()).select_from(Grade).where(Grade.enrollment_id == enrollment.id)
         )
     ).scalar_one()
     lost: dict[str, Any] = {}
@@ -1795,6 +1899,17 @@ async def remove_enrollment(enrollment_id: uuid.UUID, p: Enroller, db: DB) -> No
         lost["lost_grade"] = [True, None]
     if enrollment.certificate_no:
         lost["lost_certificate"] = [enrollment.certificate_no, None]
+    await _delete_enrollment(db, p, enrollment, student, cohort, {**lost, **why})
+
+
+async def _delete_enrollment(
+    db: AsyncSession,
+    p: Principal,
+    enrollment: Enrollment,
+    student: Student,
+    cohort: Cohort,
+    extra: dict[str, Any],
+) -> None:
     await db.delete(enrollment)
     await db.flush()
     await record(
@@ -1802,33 +1917,29 @@ async def remove_enrollment(enrollment_id: uuid.UUID, p: Enroller, db: DB) -> No
         p.id,
         "enrollment.delete",
         "enrollment",
-        enrollment_id,
-        {"cohort": [cohort.code, None], "student": [student.full_name, None], **lost},
+        enrollment.id,
+        {"cohort": [cohort.code, None], "student": [student.full_name, None], **extra},
         branch_id=cohort.branch_id,
     )
 
 
-async def _remove_own(db: AsyncSession, p: Principal, enrollment_id: uuid.UUID) -> None:
+async def _remove_own(
+    db: AsyncSession,
+    p: Principal,
+    enrollment: Enrollment,
+    student: Student,
+    cohort: Cohort,
+    why: dict[str, Any],
+) -> None:
     """An instructor takes back an enrollment they added by mistake: own cohort, own row, still
     active (a status is the manager's decision, #24), no payments, marks, grades or job. The
     student goes too when this instructor created them and nothing else holds them (no other
     enrollment, no lead, no employment)."""
-    enrollment, student, cohort = await _enrollment(db, p, enrollment_id, lock=True)
     if enrollment.created_by != p.id:
         raise DomainError(ENROLLMENT_NOT_YOURS)
     if enrollment.status != ENROLLED or await _with_records(db, [enrollment.id]):
         raise DomainError(ENROLLMENT_HAS_RECORDS)
-    await db.delete(enrollment)
-    await db.flush()
-    await record(
-        db,
-        p.id,
-        "enrollment.delete",
-        "enrollment",
-        enrollment_id,
-        {"cohort": [cohort.code, None], "student": [student.full_name, None]},
-        branch_id=cohort.branch_id,
-    )
+    await _delete_enrollment(db, p, enrollment, student, cohort, why)
     if student.created_by != p.id or student.source_lead_id is not None:
         return
     held = await db.scalar(

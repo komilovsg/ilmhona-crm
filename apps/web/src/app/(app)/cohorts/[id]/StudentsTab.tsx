@@ -13,6 +13,7 @@ import { useMenu } from "@/components/useMenu";
 
 
 
+import { AppModal } from "@/components/AppModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { ExpelRejectModal, type RejectTarget } from "@/components/ExpelRequestsPanel";
 import { ExportButton } from "@/components/ExportButton";
@@ -25,6 +26,7 @@ import { PersonStatus } from "@/components/StatusChip";
 import { useExpelDecision, useIsInstructor, useRefreshEducation } from "@/hooks/education";
 import { useCanPay, useSeesPayments } from "@/hooks/money";
 import { api } from "@/lib/api";
+import { errorText } from "@/lib/api-errors";
 import { telHref } from "@/lib/format";
 import { ENROLLMENT_STATUSES, EXPELLED, expelledLast, formatPrice, fullDate, todayIso } from "@/lib/education";
 import type { CohortPayments } from "@/lib/money-types";
@@ -34,6 +36,7 @@ import { notify, notifyError } from "@/lib/toast";
 import type { CohortRow, EnrollmentRow } from "@/lib/types";
 import { useOverlayMotion } from "@/lib/motion";
 import { lazyModal } from "@/lib/lazy-modal";
+import { NO_WHY, RemoveReason, whyBody, whyReady } from "./RemoveReason";
 
 const EnrollModal = lazyModal(() => import("./modals").then((m) => m.EnrollModal));
 const NewStudentModal = lazyModal(() => import("@/components/NewStudentModal").then((m) => m.NewStudentModal));
@@ -66,6 +69,16 @@ function StatusMenu({ row, onPick }: { row: EnrollmentRow; onPick: (status: stri
 }
 
 const SELF = "__self__";
+
+type Skipped = { id: string; student_name: string; code: string };
+
+// why the bulk removal left a row, in fewer words than the single removal's error
+const SKIP_WHY: Record<string, string> = {
+  enrollment_has_payments: "есть оплаты, можно только отчислить",
+  enrollment_has_certificate: "выдан сертификат",
+  enrollment_not_yours: "добавлен не вами",
+  enrollment_has_records: "есть оплаты, отметки или статус от менеджера — обратитесь к менеджеру",
+};
 
 /** «Платит сам» ↔ «Не платит» ↔ «Донор: X» of one student (a paid cohort: the first two; a mixed
  * one: all; a donor cohort: another donor only). */
@@ -110,6 +123,9 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   const [dating, setDating] = useState<EnrollmentRow | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulkDating, setBulkDating] = useState(false);
+  const [bulkRemoving, setBulkRemoving] = useState(false);
+  const [why, setWhy] = useState(NO_WHY);
+  const [skipped, setSkipped] = useState<Skipped[]>([]);
   const seesMoney = useSeesPayments();
   const canPay = useCanPay();
   const open = cohort.status === "набор" || cohort.status === "активный";
@@ -169,7 +185,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api(`/api/v1/enrollments/${id}`, { method: "DELETE" }),
+    mutationFn: (id: string) => api(`/api/v1/enrollments/${id}`, { method: "DELETE", params: whyBody(why) }),
     onSuccess: () => {
       void refresh();
       notify(instructor ? "Студент удалён" : "Студент убран из потока");
@@ -180,13 +196,37 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       notifyError(e);
     },
   });
-  const confirm = useSubmit(() => removing ? remove.mutateAsync(removing.id) : Promise.resolve());
+  const confirm = useSubmit(() => removing ? remove.mutateAsync(removing.id) : Promise.resolve(), !whyReady(why));
 
   const rows = expelledLast(list.data ?? []);
   // ticking rows to move the enrollment day at once: the same people as the single edit (admin and manager)
   const canBulk = canChange && !instructor;
-  const pickedIds = rows.filter((r) => picked.has(r.id)).map((r) => r.id);
-  const allPicked = rows.length > 0 && pickedIds.length === rows.length;
+  // who the user may remove: the same rows that have the remove button
+  const removable = (r: EnrollmentRow) => canChange || (instructor && !!r.deletable);
+  const pickable = rows.filter(removable);
+  const pickedRows = pickable.filter((r) => picked.has(r.id));
+  const pickedIds = pickedRows.map((r) => r.id);
+  const allPicked = pickable.length > 0 && pickedIds.length === pickable.length;
+  const bulkRemove = useMutation({
+    mutationFn: () =>
+      api<{ removed: number; skipped: Skipped[] }>(`/api/v1/cohorts/${cohort.id}/enrollments/remove`, {
+        method: "POST",
+        body: { ids: pickedIds, ...whyBody(why) },
+      }),
+    onSuccess: (done) => {
+      void refresh();
+      setPicked(new Set());
+      setBulkRemoving(false);
+      setSkipped(done.skipped);
+      notify(`Убрано: ${done.removed}`);
+    },
+    onError: (e) => {
+      void refresh();
+      setBulkRemoving(false);
+      notifyError(e);
+    },
+  });
+  const confirmBulk = useSubmit(() => bulkRemove.mutateAsync(), !whyReady(why) || pickedIds.length === 0);
   const toggle = (id: string, on: boolean) =>
     setPicked((prev) => {
       const next = new Set(prev);
@@ -197,7 +237,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
       return next;
     });
   const tick = (r: EnrollmentRow) =>
-    canBulk && (
+    removable(r) && (
       <Checkbox
         aria-label={`Выбрать: ${r.student_name}`}
         className="m-0 p-0"
@@ -353,7 +393,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
     );
   const trash = (r: EnrollmentRow) =>
     (canChange || (instructor && r.deletable)) ? (
-      <Button isIconOnly aria-label={`${instructor ? "Удалить" : "Убрать"}: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => setRemoving(r)}>
+      <Button isIconOnly aria-label={`${instructor ? "Удалить" : "Убрать"}: ${r.student_name}`} color="danger" size="sm" variant="light" onPress={() => { setWhy(NO_WHY); setRemoving(r); }}>
         <Icon name="trash" size={16} />
       </Button>
     ) : (
@@ -400,19 +440,33 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
         </div>
       </div>
 
-      {canBulk && rows.length > 0 && (
+      {pickable.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl bg-content1 px-4 py-2">
           <Checkbox
             isIndeterminate={pickedIds.length > 0 && !allPicked}
             isSelected={allPicked}
             size="sm"
-            onValueChange={(on) => setPicked(on ? new Set(rows.map((r) => r.id)) : new Set())}
+            onValueChange={(on) => setPicked(on ? new Set(pickable.map((r) => r.id)) : new Set())}
           >
             Выбрать всех
           </Checkbox>
-          {pickedIds.length > 0 && (
+          {canBulk && pickedIds.length > 0 && (
             <Button color="primary" size="sm" startContent={<Icon name="pen" size={14} />} variant="flat" onPress={() => setBulkDating(true)}>
               Изменить дату зачисления ({pickedIds.length})
+            </Button>
+          )}
+          {pickedIds.length > 0 && (
+            <Button
+              color="danger"
+              size="sm"
+              startContent={<Icon name="trash" size={14} />}
+              variant="flat"
+              onPress={() => {
+                setWhy(NO_WHY);
+                setBulkRemoving(true);
+              }}
+            >
+              Убрать из потока ({pickedIds.length})
             </Button>
           )}
         </div>
@@ -440,7 +494,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
             <table className="w-full text-left text-sm">
               <thead className="border-b border-divider text-xs text-default-500">
                 <tr>
-                  {canBulk && <th className="w-12 pl-4 pr-2" />}
+                  {pickable.length > 0 && <th className="w-12 pl-4 pr-2" />}
                   <th className="w-10 px-2 py-3 text-center font-medium">№</th>
                   <th className="px-4 py-3 font-medium">Студент</th>
                   <th className="px-4 py-3 font-medium">Телефон</th>
@@ -461,13 +515,13 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
                   <Fragment key={r.id}>
                   {i === firstExpelled && (
                     <tr className="border-y-2 border-divider bg-default-50 text-xs text-default-500">
-                      <th className="px-4 py-2 text-left font-medium" colSpan={(seesMoney ? 9 : 6) + (canBulk ? 1 : 0)} scope="colgroup">
+                      <th className="px-4 py-2 text-left font-medium" colSpan={(seesMoney ? 9 : 6) + (pickable.length > 0 ? 1 : 0)} scope="colgroup">
                         {expelledTitle}
                       </th>
                     </tr>
                   )}
                   <tr className={clsx("border-b border-divider last:border-0 hover:bg-default-50", r.status === EXPELLED && "text-default-500")}>
-                    {canBulk && <td className="pl-4 pr-2 py-3">{tick(r)}</td>}
+                    {pickable.length > 0 && <td className="pl-4 pr-2 py-3">{tick(r)}</td>}
                     <td className="px-2 py-3 text-center text-xs tabular-nums text-default-500">{i + 1}</td>
                     <td className="px-4 py-3 font-medium">
                       <Link className="hover:text-brand-text" href={`/students/${r.student_id}`}>
@@ -562,6 +616,7 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
         <ConfirmModal
           confirmLabel={instructor ? "Удалить" : "Убрать"}
           danger
+          isDisabled={!whyReady(why)}
           isLoading={remove.isPending}
           isOpen
           title={instructor ? "Удалить студента" : "Убрать студента из потока"}
@@ -571,7 +626,50 @@ export function StudentsTab({ cohort, canChange }: { cohort: CohortRow; canChang
           {instructor
             ? `${removing.student_name} будет удалён из потока ${cohort.code}. Если он больше нигде не учится, его карточка тоже удалится.`
             : `${removing.student_name} будет убран из потока ${cohort.code}. Сам студент останется в списке студентов.`}
+          <RemoveReason value={why} onChange={setWhy} />
         </ConfirmModal>
+      )}
+      {bulkRemoving && (
+        <ConfirmModal
+          confirmLabel={`Убрать (${pickedIds.length})`}
+          danger
+          isDisabled={!whyReady(why) || pickedIds.length === 0}
+          isLoading={bulkRemove.isPending}
+          isOpen
+          title="Убрать из потока"
+          onClose={() => setBulkRemoving(false)}
+          onConfirm={() => confirmBulk()}
+        >
+          <p>
+            {instructor
+              ? `Будут удалены из потока ${cohort.code}. Карточка студента, который больше нигде не учится, тоже удалится.`
+              : `Будут убраны из потока ${cohort.code}. Сами студенты останутся в списке студентов.`}
+          </p>
+          <ul className="mt-2 max-h-40 list-disc overflow-y-auto break-words pl-5 text-sm">
+            {pickedRows.map((r) => (
+              <li key={r.id}>{r.student_name}</li>
+            ))}
+          </ul>
+          <RemoveReason value={why} onChange={setWhy} />
+        </ConfirmModal>
+      )}
+      {skipped.length > 0 && (
+        <AppModal
+          footer={<Button color="primary" onPress={() => setSkipped([])}>Понятно</Button>}
+          guard={false}
+          isOpen
+          size="md"
+          title={`Не убраны: ${skipped.length}`}
+          onClose={() => setSkipped([])}
+        >
+          <ul className="space-y-2 break-words text-sm">
+            {skipped.map((s) => (
+              <li key={s.id}>
+                <b>{s.student_name}</b>: {SKIP_WHY[s.code] ?? errorText(s.code)}
+              </li>
+            ))}
+          </ul>
+        </AppModal>
       )}
       {expelling && (
         <ConfirmModal
