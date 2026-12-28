@@ -92,6 +92,8 @@ const EDUCATION_KEYS = [
   "expel-requests",
   "students",
   "student",
+  "today",
+  "grid",
 ];
 
 /** Any write may change the lists, the cards and the numbers: refetch all of them. */
