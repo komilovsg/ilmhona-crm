@@ -8,6 +8,7 @@ enrollment's `certificate_no` (one numbering, see `app.graduates.numbering`).
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -21,20 +22,30 @@ from app.audit.log import record
 from app.auth.deps import Principal, require, require_csrf_header
 from app.certificates.api import file_name, pick_template
 from app.certificates.errors import (
-    CERT_ALREADY_ISSUED,
-    CERT_BATCH_FIXED,
     CERT_COMMENT_REQUIRED,
+    CERT_CUSTOM_INVALID,
     CERT_NOT_READY,
     CERT_NOT_VALID,
     COHORT_NOT_FINISHED,
 )
-from app.certificates.fields import SAMPLE_CODE, load_settings
+from app.certificates.fields import (
+    DATE_KEYS,
+    FIELDS,
+    SAMPLE_CODE,
+    Context,
+    apply_settings,
+    context_of,
+    image_refs,
+    load_settings,
+    snapshot_of,
+)
 from app.certificates.issuing import (
     FIX_TEXTS,
     PLACEHOLDER_NUMBER,
     AssetCache,
     Fix,
     Prepared,
+    apply_custom,
     chosen_template,
     clean_custom,
     fix_of,
@@ -44,7 +55,8 @@ from app.certificates.issuing import (
     published_version,
     snapshot,
 )
-from app.certificates.render import render_pdf
+from app.certificates.layout import FieldRun, Layout, TextLayer
+from app.certificates.render import Assets, render_pdf
 from app.certificates.stored import render_certificate
 from app.cohorts.status import DONE, GRADUATE
 from app.core import clock
@@ -105,6 +117,8 @@ class IssueOne(Body):
 class Reissue(Body):
     comment: Reason
     template_id: uuid.UUID | None = None
+    lang: Lang | None = None
+    custom: Custom | None = None  # absent: the old hand-typed values stay
 
 
 class Revoke(Body):
@@ -155,7 +169,8 @@ async def check(
     template_id: uuid.UUID | None = None,
     lang: Lang | None = None,
 ) -> dict[str, Any]:
-    """Per enrollment of the cohort: `issued`, `ready` or `fix` with the reason. Writes nothing."""
+    """Per enrollment of the cohort: `ready`, `issued` (would be reissued) or `fix` with the
+    reason; `certificate_id` is set when a valid certificate exists. Writes nothing."""
     cohort, course = await _cohort(db, p, cohort_id)
     if template_id is not None:
         template = await chosen_template(db, template_id)
@@ -198,18 +213,16 @@ async def check(
         }
         cert = valid.get(enrollment.id)
         if cert is not None:
-            item.update(status="issued", number=cert.number, certificate_id=cert.id)
-            items.append(item)
-            continue
+            item.update(number=cert.number, certificate_id=cert.id)
         prep = await prepare(db, enrollment.id, layout, lang_code, {}, cache, settings_row)
         item["score"] = float(prep.ctx.values["grade.total"])  # type: ignore[arg-type]
         fix = (
             Fix("not_graduate", FIX_TEXTS["not_graduate"])
-            if enrollment.status != GRADUATE
+            if enrollment.status != GRADUATE and cert is None
             else fix_of(layout, prep.ctx, prep.assets)
         )
         if fix is None:
-            item["status"] = "ready"
+            item["status"] = "ready" if cert is None else "issued"
         else:
             item.update(status="fix", reason=fix.code, text=fix.text)
         items.append(item)
@@ -350,20 +363,52 @@ async def _lock(db: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, Enrol
     return {e.id: e for e in rows}
 
 
-async def _already_issued(db: AsyncSession, ids: list[uuid.UUID]) -> list[uuid.UUID]:
-    found = (
-        await db.execute(
-            select(Certificate.enrollment_id).where(
-                Certificate.enrollment_id.in_(ids), Certificate.status == "valid"
-            )
-        )
-    ).scalars()
-    return [e for e in found if e is not None]
+async def _valid(db: AsyncSession, ids: list[uuid.UUID]) -> dict[uuid.UUID, Certificate]:
+    """The valid certificate of each enrollment that has one, locked. Lock the enrollments first."""
+    found = await db.execute(
+        select(Certificate)
+        .where(Certificate.enrollment_id.in_(ids), Certificate.status == "valid")
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return {c.enrollment_id: c for c in found.scalars() if c.enrollment_id is not None}
+
+
+async def _create_or_replace(
+    db: AsyncSession,
+    p: Principal,
+    prep: Prepared,
+    template: CertTemplate,
+    version: CertTemplateVersion,
+    lang: str,
+    custom: dict[str, str],
+    comment: str | None,
+    old: Certificate | None,
+    *,
+    non_graduate: bool = False,
+) -> Certificate:
+    """A new certificate; `old`, the enrollment's valid one, becomes `replaced` by it."""
+    if old is not None:
+        old.status = "replaced"
+        await db.flush()  # frees the one-valid slot of the enrollment
+    new = await _create(
+        db, p, prep, template, version, lang, custom, comment,
+        non_graduate=non_graduate, previous=old,
+    )  # fmt: skip
+    if old is not None:
+        old.replaced_by_id = new.id
+        await db.flush()
+    return new
+
+
+def _issued_out(cert: Certificate, name: str, old: Certificate | None) -> dict[str, Any]:
+    return {**_out(cert, name), "action": "issued" if old is None else "reissued"}
 
 
 @router.post("/cohorts/{cohort_id}/certificates/issue", status_code=201)
 async def issue_batch(cohort_id: uuid.UUID, body: IssueBatch, p: Change, db: DB) -> dict[str, Any]:
-    """One transaction for the whole batch: every id is ready or nothing is issued."""
+    """One transaction for the whole batch: every id is ready or nothing is issued. An id that
+    already holds a valid certificate is reissued: same number, the old one `replaced`."""
     cohort, _ = await _cohort(db, p, cohort_id)
     _finished(cohort)
     template = await chosen_template(db, body.template_id)
@@ -375,8 +420,7 @@ async def issue_batch(cohort_id: uuid.UUID, body: IssueBatch, p: Change, db: DB)
     locked = await _lock(db, ids)
     if len(locked) != len(ids) or any(e.cohort_id != cohort.id for e in locked.values()):
         raise DomainError(NOT_FOUND)
-    if issued := await _already_issued(db, ids):
-        raise DomainError(CERT_ALREADY_ISSUED, enrollment_ids=sorted(issued))
+    held = await _valid(db, ids)
     settings_row = await load_settings(db)
     cache = AssetCache(db)
     preps: list[Prepared] = []
@@ -386,7 +430,7 @@ async def issue_batch(cohort_id: uuid.UUID, body: IssueBatch, p: Change, db: DB)
         name = str(prep.ctx.values["student.full_name"])
         fix = (
             Fix("not_graduate", FIX_TEXTS["not_graduate"])
-            if prep.enrollment.status != GRADUATE
+            if prep.enrollment.status != GRADUATE and eid not in held
             else fix_of(layout, prep.ctx, prep.assets)
         )
         if fix:
@@ -394,20 +438,18 @@ async def issue_batch(cohort_id: uuid.UUID, body: IssueBatch, p: Change, db: DB)
         preps.append(prep)
     if problems:
         raise DomainError(CERT_NOT_READY, items=problems)
-    created = [
-        _out(
-            await _create(db, p, prep, template, version, lang, custom, None),
-            str(prep.ctx.values["student.full_name"]),
-        )
-        for prep in preps
-    ]
+    created = []
+    for eid, prep in zip(ids, preps, strict=True):
+        old = held.get(eid)
+        cert = await _create_or_replace(db, p, prep, template, version, lang, custom, None, old)
+        created.append(_issued_out(cert, str(prep.ctx.values["student.full_name"]), old))
     return {"items": created, "count": len(created)}
 
 
 @router.post("/enrollments/{enrollment_id}/certificate", status_code=201)
 async def issue_one(enrollment_id: uuid.UUID, body: IssueOne, p: Change, db: DB) -> dict[str, Any]:
     """One certificate. A non-graduate gets one only when the superadmin allowed it in the
-    settings, and then with a comment."""
+    settings, and then with a comment. Over a valid certificate this is a reissue."""
     found = (
         await db.execute(
             select(Cohort, Course)
@@ -430,10 +472,9 @@ async def issue_one(enrollment_id: uuid.UUID, body: IssueOne, p: Change, db: DB)
     lang = body.lang or template.lang
     custom = clean_custom(body.custom)
     enrollment = (await _lock(db, [enrollment_id]))[enrollment_id]
-    if await _already_issued(db, [enrollment_id]):
-        raise DomainError(CERT_ALREADY_ISSUED, enrollment_ids=[enrollment_id])
+    old = (await _valid(db, [enrollment_id])).get(enrollment_id)
     settings_row = await load_settings(db)
-    non_graduate = enrollment.status != GRADUATE
+    non_graduate = old is None and enrollment.status != GRADUATE
     if non_graduate:
         if not settings_row.allow_non_graduate:
             raise DomainError(NOT_GRADUATE)
@@ -445,10 +486,10 @@ async def issue_one(enrollment_id: uuid.UUID, body: IssueOne, p: Change, db: DB)
     name = str(prep.ctx.values["student.full_name"])
     if fix := fix_of(layout, prep.ctx, prep.assets):
         raise DomainError(CERT_NOT_READY, items=[_fix_item(enrollment_id, name, fix)])
-    cert = await _create(
-        db, p, prep, template, version, lang, custom, body.comment, non_graduate=non_graduate
+    cert = await _create_or_replace(
+        db, p, prep, template, version, lang, custom, body.comment, old, non_graduate=non_graduate
     )
-    return _out(cert, name)
+    return _issued_out(cert, name, old)
 
 
 # ---- reissue and revoke ----------------------------------------------------------------------
@@ -471,32 +512,164 @@ async def _locked_valid(
     return cert, enrollment
 
 
+@dataclass
+class Redraw:
+    """What a reissue of one certificate would print."""
+
+    ctx: Context
+    assets: Assets
+    prep: Prepared | None  # none: redrawn from the stored values
+
+
+async def _redraw(
+    db: AsyncSession,
+    old: Certificate,
+    layout: Layout,
+    lang: str,
+    custom: dict[str, str],
+) -> Redraw:
+    """An enrollment's certificate takes the current student, cohort and settings. One from an
+    Excel list has nothing to read again: its stored values, with the current director and seal."""
+    settings_row = await load_settings(db)
+    if old.cohort_id is not None and old.enrollment_id is not None:
+        _finished((await db.get(Cohort, old.cohort_id)) or _gone())
+        prep = await prepare(
+            db, old.enrollment_id, layout, lang, custom, AssetCache(db), settings_row,
+            number=old.number,
+        )  # fmt: skip
+        return Redraw(prep.ctx, prep.assets, prep)
+    ctx = context_of(old.data)
+    apply_settings(ctx, settings_row, lang)
+    ctx.verify_base = (settings_row.verify_base_url or "").rstrip("/")
+    apply_custom(ctx, custom)
+    assets = await AssetCache(db).get([*layout.asset_refs(), *image_refs(ctx)])
+    return Redraw(ctx, assets, None)
+
+
+def _used_fields(layout: Layout) -> list[str]:
+    """The catalog fields the layout prints, the holder's name first; the number never changes."""
+    used = {
+        run.field
+        for layer in layout.layers
+        if isinstance(layer, TextLayer)
+        for run in layer.content
+        if isinstance(run, FieldRun)
+    }
+    used.add("student.full_name")
+    return [k for k in FIELDS if k in used and k != "certificate.number"]
+
+
+@router.get("/certificates/{certificate_id}/reissue-form")
+async def reissue_form(
+    certificate_id: uuid.UUID,
+    p: Change,
+    db: DB,
+    template_id: uuid.UUID | None = None,
+    lang: Lang | None = None,
+) -> dict[str, Any]:
+    """The values a reissue would print if nothing were edited. Writes nothing."""
+    old: Certificate = (await _one(db, p, certificate_id)).Certificate
+    if old.status != "valid":
+        raise DomainError(CERT_NOT_VALID, status=old.status)
+    template = await chosen_template(db, template_id or old.template_id)
+    layout = layout_of(await published_version(db, template))
+    custom = dict(old.data.get("custom") or {})
+    ctx = (await _redraw(db, old, layout, lang or old.lang, custom)).ctx
+    fields = []
+    for key in _used_fields(layout):
+        value = ctx.values.get(key, "")
+        fields.append(
+            {
+                "key": key,
+                "label": FIELDS[key],
+                "type": "date" if key in DATE_KEYS else "text",
+                "value": value.isoformat() if isinstance(value, date) else value,
+            }
+        )
+    return {
+        "template_id": template.id,
+        "lang": lang or old.lang,
+        "custom": custom,
+        "fields": fields,
+    }
+
+
 @router.post("/certificates/{certificate_id}/reissue", status_code=201)
 async def reissue(certificate_id: uuid.UUID, body: Reissue, p: Change, db: DB) -> dict[str, Any]:
-    """A new certificate with fresh data and the same number; the old one becomes `replaced`."""
+    """A new certificate with fresh data and the same number; the old one becomes `replaced`.
+    Template, language and hand-typed values may be changed on the way."""
     old, _ = await _locked_valid(db, p, certificate_id)
-    if old.cohort_id is None or old.enrollment_id is None:
-        raise DomainError(CERT_BATCH_FIXED)  # revoke it and issue again from a new list
-    _finished((await db.get(Cohort, old.cohort_id)) or _gone())
     template = await chosen_template(db, body.template_id or old.template_id)
     version = await published_version(db, template)
     layout = layout_of(version)
-    custom = dict(old.data.get("custom") or {})
-    prep = await prepare(
-        db, old.enrollment_id, layout, old.lang, custom, AssetCache(db), await load_settings(db),
-        number=old.number,
-    )  # fmt: skip
-    name = str(prep.ctx.values["student.full_name"])
-    if fix := fix_of(layout, prep.ctx, prep.assets):
-        raise DomainError(CERT_NOT_READY, items=[_fix_item(old.enrollment_id, name, fix)])
-    old.status = "replaced"
-    await db.flush()  # frees the one-valid slot of the enrollment
-    new = await _create(
-        db, p, prep, template, version, old.lang, custom, body.comment, previous=old
+    lang = body.lang or old.lang
+    custom = (
+        dict(old.data.get("custom") or {}) if body.custom is None else clean_custom(body.custom)
     )
-    old.replaced_by_id = new.id
-    await db.flush()
+    if custom.get("student.full_name") == "":
+        raise DomainError(CERT_CUSTOM_INVALID, field="student.full_name")
+    drawn = await _redraw(db, old, layout, lang, custom)
+    name = str(drawn.ctx.values["student.full_name"])
+    if fix := fix_of(layout, drawn.ctx, drawn.assets):
+        raise DomainError(CERT_NOT_READY, items=[_fix_item(old.enrollment_id or old.id, name, fix)])
+    if drawn.prep is not None:
+        new = await _create_or_replace(
+            db, p, drawn.prep, template, version, lang, custom, body.comment, old
+        )
+    else:
+        new = await _replace_stored(
+            db, p, old, drawn.ctx, template, version, lang, custom, body.comment
+        )
     return _out(new, name)
+
+
+async def _replace_stored(
+    db: AsyncSession,
+    p: Principal,
+    old: Certificate,
+    ctx: Context,
+    template: CertTemplate,
+    version: CertTemplateVersion,
+    lang: str,
+    custom: dict[str, str],
+    comment: str,
+) -> Certificate:
+    """The replacement of a certificate that has no enrollment: same holder, batch and number."""
+    code = new_verify_code()
+    ctx.values["certificate.number"] = old.number
+    ctx.verify_code, ctx.public = code, True
+    cert = Certificate(
+        number=old.number,
+        verify_code=code,
+        public_code=code,
+        student_id=old.student_id,
+        batch_id=old.batch_id,
+        branch_id=old.branch_id,
+        template_id=template.id,
+        template_version_id=version.id,
+        lang=lang,
+        data=snapshot_of(ctx, lang, custom),
+        status="valid",
+        comment=comment,
+        issued_at=clock.now(),
+        issued_by=p.id,
+    )
+    old.status = "replaced"
+    await db.flush()
+    db.add(cert)
+    await db.flush()
+    old.replaced_by_id = cert.id
+    await db.flush()
+    await record(
+        db, p.id, "certificate.reissue", "certificate", cert.id,
+        {
+            "number": [None, cert.number], "template": [None, template.key],
+            "comment": [None, comment],
+        },
+        branch_id=cert.branch_id,
+        label=f"{ctx.values['student.full_name']} ({BULK_LABEL})",
+    )  # fmt: skip
+    return cert
 
 
 @router.post("/certificates/{certificate_id}/revoke")

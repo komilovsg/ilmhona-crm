@@ -15,8 +15,8 @@ import { Segmented } from "@/components/Segmented";
 import { Bone } from "@/components/Skeletons";
 import { getFile, notReadyItems, toastNotReady, useRefreshIssued, useTemplates } from "@/hooks/certs";
 import { useMe } from "@/hooks/queries";
-import { api, isApiError } from "@/lib/api";
-import { issueLabel, selectable, type CertLang, type CheckResult, type IssuedCert, type NotReadyItem } from "@/lib/certs";
+import { api } from "@/lib/api";
+import { issueLabel, picked as pickedOf, type CertLang, type CheckResult, type IssuedCert, type NotReadyItem } from "@/lib/certs";
 import { can } from "@/lib/permissions";
 import { notify, notifyError } from "@/lib/toast";
 import type { EnrollmentRow } from "@/lib/types";
@@ -32,9 +32,8 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
   const refresh = useRefreshIssued();
   const [template, setTemplate] = useState<string | null>(null);
   const [lang, setLang] = useState<CertLang | null>(null);
-  const [unticked, setUnticked] = useState<Set<string>>(new Set());
+  const [flipped, setFlipped] = useState<Set<string>>(new Set()); // rows changed from their default tick
   const [problems, setProblems] = useState<NotReadyItem[] | null>(null);
-  const [clash, setClash] = useState<string[] | null>(null);
   const [pack, setPack] = useState<{ ids: string[]; title: string; closeAfter: boolean } | null>(null);
 
   const seesTemplates = !!me && can(me.permissions, "cert_templates", "view");
@@ -52,14 +51,13 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
   const studentOf = new Map(enrollments.data?.map((e) => [e.id, e.student_id]));
 
   const data = check.data;
-  const ready = data ? selectable(data.items) : [];
-  const picked = ready.filter((i) => !unticked.has(i.enrollment_id));
+  const picked = data ? pickedOf(data.items, flipped) : [];
+  const reissued = picked.filter((i) => i.certificate_id).length;
   const options = seesTemplates
     ? (templates.data?.items ?? []).filter((t) => t.status === "active" && t.latest_version_no !== null).map((t) => ({ key: t.id, label: t.name }))
     : data
       ? [{ key: data.template_id, label: data.template_name }]
       : [];
-  const nameOf = (id: string) => data?.items.find((i) => i.enrollment_id === id)?.student_name ?? "";
 
   const issue = useMutation({
     mutationFn: () =>
@@ -69,7 +67,9 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
       }),
     onSuccess: (r) => {
       void refresh();
-      notify(`Выдано сертификатов: ${r.count}`);
+      const again = r.items.filter((c) => c.action === "reissued").length;
+
+      notify(`Выдано сертификатов: ${r.count}${again ? `, из них перевыпущено: ${again}` : ""}`);
       // the package goes in the order of the list (by name), not the API's id order
       const order = new Map(data!.items.map((i, n) => [i.enrollment_id, n]));
       const ids = [...r.items].sort((a, b) => (order.get(a.enrollment_id) ?? 0) - (order.get(b.enrollment_id) ?? 0)).map((c) => c.id);
@@ -81,7 +81,6 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
       const items = notReadyItems(e);
 
       if (items) setProblems(items);
-      else if (isApiError(e) && e.code === "cert_already_issued") setClash(((e.params?.enrollment_ids as string[]) ?? []).map(nameOf).filter(Boolean));
       else notifyError(e);
     },
   });
@@ -103,14 +102,12 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
   }
 
   const issuedIds = data?.items.filter((i) => i.certificate_id).map((i) => i.certificate_id as string) ?? [];
-  const toggle = (id: string, on: boolean) => {
-    const next = new Set(unticked);
+  const toggle = (id: string) => {
+    const next = new Set(flipped);
 
-    if (on) next.delete(id);
-    else next.add(id);
-    setUnticked(next);
+    if (!next.delete(id)) next.add(id);
+    setFlipped(next);
     setProblems(null);
-    setClash(null);
   };
 
   if (pack)
@@ -155,7 +152,7 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
             value={template ?? data?.template_id ?? null}
             onChange={(v) => {
               setTemplate(v);
-              setUnticked(new Set());
+              setFlipped(new Set());
             }}
           />
           <Segmented
@@ -184,9 +181,9 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
                 <li key={i.enrollment_id} className="flex items-start gap-3 px-3 py-2.5">
                   <Checkbox
                     aria-label={`Выбрать: ${i.student_name}`}
-                    isDisabled={i.status !== "ready"}
-                    isSelected={i.status === "ready" && !unticked.has(i.enrollment_id)}
-                    onValueChange={(on) => toggle(i.enrollment_id, on)}
+                    isDisabled={i.status === "fix"}
+                    isSelected={picked.includes(i)}
+                    onValueChange={() => toggle(i.enrollment_id)}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -196,9 +193,10 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
                       <span className="text-sm tabular-nums text-default-500">{i.score !== null ? `${i.score} б.` : ""}</span>
                     </div>
                     {i.status === "ready" && <span className="text-sm text-success">Готово</span>}
-                    {i.status === "issued" && <span className="text-sm text-default-500">Уже выдан №{i.number}</span>}
+                    {i.status === "issued" && <span className="text-sm text-default-500">Уже выдан №{i.number} — будет перевыпущен</span>}
                     {i.status === "fix" && (
                       <div className="text-sm">
+                        {i.certificate_id && <span className="block text-default-500">Уже выдан №{i.number}</span>}
                         <span className="font-medium text-danger">Нужно исправить</span>
                         <span className="text-default-600">: {i.text}</span>
                         {studentId && (
@@ -234,9 +232,9 @@ export function IssueCertificatesModal({ cohortId, onClose }: { cohortId: string
             </ul>
           </div>
         )}
-        {clash && (
-          <p className="rounded-xl bg-warning/10 p-3 text-sm" role="alert">
-            Сертификат уже выдан{clash.length ? `: ${clash.join(", ")}` : ""}. Список обновлён, выберите остальных.
+        {reissued > 0 && (
+          <p className="rounded-xl bg-warning/10 p-3 text-sm" role="status">
+            Будет перевыпущено: {reissued}. Номер останется тем же, старые сертификаты станут «Заменён» — это увидит и тот, кто проверит их по QR.
           </p>
         )}
       </div>

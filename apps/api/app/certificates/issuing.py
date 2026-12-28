@@ -24,6 +24,7 @@ from app.certificates.fields import (
     enrollment_context,
     image_refs,
     snapshot_of,
+    split_name,
 )
 from app.certificates.layout import ImageLayer, Layout, SignatureSource, parse_layout
 from app.certificates.render import Assets, build_html
@@ -98,6 +99,11 @@ def clean_custom(custom: dict[str, str] | None) -> dict[str, str]:
 def apply_custom(ctx: Context, custom: dict[str, str]) -> None:
     for key, value in custom.items():
         ctx.values[key] = date.fromisoformat(value) if key in DATE_KEYS else value
+    if name := custom.get("student.full_name"):  # the parts follow a corrected name
+        first, last = split_name(name)
+        for key, part in (("student.first_name", first), ("student.last_name", last)):
+            if key not in custom:
+                ctx.values[key] = part
 
 
 class AssetCache:
