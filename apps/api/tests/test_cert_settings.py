@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 from pypdf import PdfReader
 
 from app.audit.sentences import Entry, sentence
@@ -448,3 +448,39 @@ async def test_draft_preview_of_an_english_template_uses_the_english_director(
     await sql("UPDATE cert_settings SET director_name_en = ''")
     out = await admin.post(f"{url}/draft-preview", json={"layout": director_layout_text()})
     assert "Озодамо Фаромуз" in pdf_text(out.content)
+
+
+def camera_photo(fmt: str = "JPEG") -> bytes:
+    """A big grainy phone photo stored on its side (EXIF rotation)."""
+    grain = Image.effect_noise((4000, 3000), 12).point(lambda v: min(255, v + 100))
+    img = grain.convert("RGB")
+    ImageDraw.Draw(img).line([(600, 1500), (1500, 1100), (3300, 1900)], fill=(20, 30, 90), width=30)
+    exif = Image.Exif()
+    exif[274] = 6  # show turned a quarter clockwise
+    out = io.BytesIO()
+    extra: dict[str, Any] = {}
+    if fmt == "MPO":
+        extra = {"save_all": True, "append_images": [img.resize((800, 600))]}
+    img.save(out, fmt, quality=95, exif=exif, **extra)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "MPO"])
+async def test_a_big_rotated_camera_photo_is_accepted_upright(
+    admin: httpx.AsyncClient, fmt: str
+) -> None:
+    data = camera_photo(fmt)
+    assert len(data) > 5 * 1024 * 1024
+    r = await admin.post(f"{URL}/signature", files=files(data, "IMG_1.jpg", "image/jpeg"))
+    assert r.status_code == 200, r.text
+    got = Image.open(io.BytesIO((await admin.get(f"{URL}/signature")).content))
+    assert got.height > got.width
+
+
+async def test_a_png_with_transparency_is_accepted(admin: httpx.AsyncClient) -> None:
+    img = Image.new("RGBA", (1500, 800))
+    ImageDraw.Draw(img).line([(100, 400), (1400, 300)], fill=(0, 0, 0, 255), width=20)
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    r = await admin.post(f"{URL}/seal", files=files(out.getvalue()))
+    assert r.status_code == 200, r.text

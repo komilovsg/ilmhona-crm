@@ -33,9 +33,10 @@ def _open(data: bytes) -> Image.Image:
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:
         img = Image.open(io.BytesIO(data))
-        if img.format not in ("PNG", "JPEG"):
+        # MPO: a camera JPEG that carries a second picture (depth, brightness map); frame 0 is it
+        if img.format not in ("PNG", "JPEG", "MPO"):
             raise DomainError(CERT_ASSET_INVALID, reason="type")
-        if img.format == "JPEG":
+        if img.format != "PNG":
             img.draft("RGB", (WORK_SIDE * 2, WORK_SIDE * 2))  # decode smaller: a phone photo is big
         img.load()
     except UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError:

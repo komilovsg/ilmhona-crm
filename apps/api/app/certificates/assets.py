@@ -155,6 +155,7 @@ def inspect(data: bytes) -> tuple[str, int | None, int | None, bytes]:
             fmt, size = img.format, img.size
     except UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError:
         raise DomainError(CERT_ASSET_INVALID, reason="unreadable") from None
+    fmt = "JPEG" if fmt == "MPO" else fmt  # a camera JPEG with a second picture inside
     mime = {"PNG": "image/png", "JPEG": "image/jpeg"}.get(fmt or "")
     if mime is None:
         raise DomainError(CERT_ASSET_INVALID, reason="type")
