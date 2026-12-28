@@ -7,7 +7,8 @@ import { Icon } from "@/components/Icon";
 import { LoadingButton } from "@/components/LoadingButton";
 import { Segmented } from "@/components/Segmented";
 import { uploadForm } from "@/hooks/certs";
-import { api } from "@/lib/api";
+import { api, messageOf } from "@/lib/api";
+import { prepareImage } from "@/lib/image-upload";
 import { notify, notifyError } from "@/lib/toast";
 import { SignaturePadModal } from "./SignaturePad";
 
@@ -42,6 +43,7 @@ export type SignatureCardProps = {
 
 export function SignatureCard({ basePath, title, help, uploadLabel, savedText, deletedText, has, imageKey, canChange, allowDraw = false, testId = "signature", hint, onChanged }: SignatureCardProps) {
   const input = useRef<HTMLInputElement>(null);
+  const picks = useRef(0); // only the latest pick is shown
   const [file, setFile] = useState<{ blob: Blob; name: string } | null>(null);
   const [ink, setInk] = useState<Ink>("original");
   const [preview, setPreview] = useState<string | null>(null);
@@ -76,13 +78,26 @@ export function SignatureCard({ basePath, title, help, uploadLabel, savedText, d
     };
   }, [file, ink, basePath]);
 
-  function pick(blob: Blob, name: string) {
+  async function pick(source: Blob) {
+    const mine = ++picks.current;
+
     setBusy("preview");
     setError(null);
     setInk("original");
-    setFile({ blob, name });
+    setFile(null);
+    setPreview(null);
+    try {
+      const ready = await prepareImage(source);
+
+      if (mine === picks.current) setFile(ready);
+    } catch (e) {
+      if (mine !== picks.current) return;
+      setError(e);
+      setBusy(null);
+    }
   }
   function reset() {
+    picks.current++;
     setFile(null);
     setPreview(null);
     setError(null);
@@ -123,7 +138,7 @@ export function SignatureCard({ basePath, title, help, uploadLabel, savedText, d
         <p className="text-sm text-default-500">{help}</p>
       </div>
       <div className={`flex h-44 items-center justify-center overflow-hidden rounded-xl border border-divider ${CHECKER}`}>
-        {file ? (
+        {file || busy === "preview" || error != null ? (
           preview ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img alt="Результат после очистки фона" className="max-h-full max-w-full object-contain" src={preview} />
@@ -138,29 +153,24 @@ export function SignatureCard({ basePath, title, help, uploadLabel, savedText, d
         )}
       </div>
       {hint && <p className="text-sm text-default-500">{hint}</p>}
-      {file && (
-        <>
-          <Segmented label="Цвет чернил" options={INKS.map((i) => ({ key: i.key, label: i.label }))} value={ink} onChange={setInk} />
-          {error != null && (
-            <p className="text-sm text-danger" role="alert">
-              {(error as { code?: string }).code === "cert_asset_invalid" ? "Изображение не подходит: нужен PNG или JPEG до 8 МБ с заметной подписью или печатью." : "Не удалось обработать фото. Попробуйте снять ещё раз."}
-            </p>
-          )}
-        </>
+      {file && <Segmented label="Цвет чернил" options={INKS.map((i) => ({ key: i.key, label: i.label }))} value={ink} onChange={setInk} />}
+      {error != null && (
+        <p className="text-sm text-danger" role="alert">
+          {messageOf(error)}
+        </p>
       )}
       {canChange && (
         <div className="flex flex-wrap gap-2">
           <input
             ref={input}
-            accept="image/png,image/jpeg"
-            capture="environment"
+            accept="image/png,image/jpeg,image/heic,image/heif,.heic,.heif"
             className="hidden"
             data-testid={`${testId}-file`}
             type="file"
             onChange={(e) => {
               const f = e.target.files?.[0];
 
-              if (f) pick(f, f.name);
+              if (f) void pick(f);
               e.target.value = "";
             }}
           />
@@ -200,7 +210,7 @@ export function SignatureCard({ basePath, title, help, uploadLabel, savedText, d
           onClose={() => setDrawing(false)}
           onDone={(png) => {
             setDrawing(false);
-            pick(png, "signature.png");
+            void pick(png);
           }}
         />
       )}

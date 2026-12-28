@@ -102,7 +102,7 @@ export const apiErrors: Record<string, string> = {
   grading_scores_archived: "У удаляемых категорий есть оценки: они сохранятся в архиве. Подтвердите удаление.",
   cert_field_unknown: "В шаблоне неизвестное поле «{field}».",
   cert_layout_invalid: "Макет шаблона заполнен неверно.",
-  cert_asset_invalid: "Изображение не подходит: нужен PNG или JPEG до 8 МБ с заметной подписью или печатью.",
+  cert_asset_invalid: "Изображение не подходит: нужен PNG или JPEG с заметной подписью или печатью.",
   cert_asset_dimensions: "Изображение слишком большое: сторона не должна быть больше {side_px} px.",
   cert_asset_missing: "Изображение шаблона не найдено.",
   cert_gender_missing: "У студента не указан пол: шаблон требует его.",
@@ -148,9 +148,27 @@ const clientErrors: Record<string, string> = {
   check_marked_fields: "Проверьте выделенные поля.",
 };
 
+const BAD_FORMAT = "Формат не поддерживается, загрузите JPG или PNG.";
+const BAD_SVG = "SVG-файл не читается: сохраните картинку как PNG.";
+
+// `cert_asset_invalid` says why in `params.reason`.
+const assetReasons: Record<string, string> = {
+  format: BAD_FORMAT,
+  type: BAD_FORMAT,
+  unreadable: "Не удалось прочитать картинку: файл повреждён. Выберите другой или сфотографируйте ещё раз.",
+  too_large: "Файл слишком большой. Уменьшите фото или сфотографируйте ещё раз.",
+  empty: "На фото не видно подписи или печати. Снимите на белом листе при хорошем свете.",
+  ink: "Неизвестный цвет чернил.",
+  kind: "Этот вид картинки здесь не принимается.",
+  not_svg: BAD_SVG,
+  svg_unreadable: BAD_SVG,
+  svg_too_deep: BAD_SVG,
+};
+
 /** The text of an error code; `{name}` placeholders are filled from the problem's `params`. */
 export function errorText(code: string | undefined, params?: Record<string, unknown>): string {
-  const text = (code && (apiErrors[code] ?? clientErrors[code])) || apiErrors.internal_error;
+  const reason = code === "cert_asset_invalid" ? assetReasons[String(params?.reason)] : undefined;
+  const text = reason || (code && (apiErrors[code] ?? clientErrors[code])) || apiErrors.internal_error;
 
   return text.replace(/\{(\w+)\}/g, (_, key: string) => {
     const value = params?.[key];

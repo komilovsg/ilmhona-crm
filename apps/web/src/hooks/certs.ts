@@ -134,6 +134,8 @@ export async function uploadForm<T>(
   if (!response.ok) {
     const data = await response.json().catch(() => null);
 
+    // the hosting refuses an oversized body itself, with no JSON
+    if (response.status === 413) throw { status: 413, code: "cert_asset_invalid", params: { reason: "too_large" } };
     throw { status: response.status, code: data?.code ?? "internal_error", params: data?.params };
   }
   if (response.headers.get("content-type")?.includes("application/json")) return (await response.json()) as T;
