@@ -420,7 +420,9 @@ async def test_bug_24_instructor_cannot_enroll_existing_or_edit_students(
     await forbidden(
         await ins.patch(f"/api/v1/enrollments/{enrollment['id']}", json={"status": "выпускник"})
     )
-    r = await ins.delete(f"/api/v1/enrollments/{enrollment['id']}")  # a manager added it
+    r = await ins.delete(
+        f"/api/v1/enrollments/{enrollment['id']}?reason=mistake"
+    )  # a manager added it
     assert (r.status_code, r.json()["code"]) == (403, "enrollment_not_yours")
     await forbidden(await ins.post("/api/v1/students", json={"full_name": "X"}))
     await forbidden(await ins.patch(f"/api/v1/students/{student}", json={"full_name": "Y"}))

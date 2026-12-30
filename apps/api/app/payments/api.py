@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import ColumnElement, delete, or_, select
+from sqlalchemy import ColumnElement, Text, and_, cast, delete, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,6 +83,7 @@ from app.payments.errors import (
     MONTH_OVERPAID,
     PAYMENT_AMOUNT_ZERO,
     PAYMENT_CONFIRMED,
+    PAYMENT_ENROLLMENT_REMOVED,
     PAYMENT_MONTH_INVALID,
 )
 from app.payments.followup import (
@@ -100,6 +101,7 @@ router = APIRouter(
 
 METHODS = ("alif", "payvand", "наличные")
 METHOD_LABELS = {"alif": "Alif", "payvand": "Payvand", "наличные": "Наличные"}
+REMOVED_MARK = " (студент удалён из потока)"
 MIN_DATE, MAX_DATE = date(2020, 1, 1), date(2035, 12, 31)
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -171,7 +173,15 @@ Confirmer = aliased(AppUser)
 def _select() -> Any:
     return (
         payment_joined(
-            select(Payment, Student, Cohort, Course.name, Branch.name, Confirmer.full_name)
+            select(
+                Payment,
+                Student,
+                Cohort,
+                Course.name,
+                Branch.name,
+                Confirmer.full_name,
+                Enrollment.removed_at,
+            )
         )
         .join(Course, Course.id == Cohort.course_id)
         .join(Branch, Branch.id == Cohort.branch_id)
@@ -180,8 +190,16 @@ def _select() -> Any:
 
 
 def _out(
-    pay: Payment, student: Student, cohort: Cohort, course: str, branch: str, confirmer: str | None
+    pay: Payment,
+    student: Student,
+    cohort: Cohort,
+    course: str,
+    branch: str,
+    confirmer: str | None,
+    removed_at: datetime | None = None,
 ) -> dict[str, Any]:
+    """A payment of a student removed from the cohort stays (the money came in), marked
+    `enrollment_removed` («студент удалён из потока»)."""
     return {
         "id": pay.id,
         "version": pay.version,
@@ -206,6 +224,7 @@ def _out(
         "discount_percent": pay.discount_percent,
         "discount_amount": pay.discount_amount,
         "created_at": pay.created_at,
+        "enrollment_removed": removed_at is not None,
     }
 
 
@@ -323,7 +342,7 @@ PAYMENT_COLUMNS: list[Col[dict[str, Any]]] = [
     Col("Дата", lambda r: r["paid_at"], "date"),
     Col("Студент", lambda r: r["student_name"]),
     Col("Телефон", lambda r: r["phone"]),
-    Col("Поток", lambda r: r["cohort_code"]),
+    Col("Поток", lambda r: r["cohort_code"] + (REMOVED_MARK if r["enrollment_removed"] else "")),
     Col("Курс", lambda r: r["course_name"]),
     Col("Филиал", lambda r: r["branch_name"]),
     Col("Месяц", lambda r: r["month_no"], "int"),
@@ -743,7 +762,11 @@ async def cohort_payments(cohort_id: uuid.UUID, p: View, db: DB) -> dict[str, An
         raise DomainError(NOT_FOUND)
     check_cohort_visible(p, cohort)
     enrollments = (
-        (await db.execute(select(Enrollment).where(Enrollment.cohort_id == cohort.id)))
+        (
+            await db.execute(
+                select(Enrollment).where(Enrollment.cohort_id == cohort.id, Enrollment.live())
+            )
+        )
         .scalars()
         .all()
     )
@@ -1106,6 +1129,8 @@ async def hold_month(body: HoldIn, p: Change, db: DB) -> dict[str, Any]:
     # key share first: waits for a create of this enrollment (it locks the enrollment, then
     # drops the creator's hold) instead of deadlocking with it
     enrollment, cohort = await _enrollment(db, p, body.enrollment_id, key_share=True)
+    if enrollment.removed_at is not None:
+        raise DomainError(PAYMENT_ENROLLMENT_REMOVED)
     await _check_known_month(db, enrollment.id, cohort, body.month_no)
     now = clock.now()
     await db.execute(
@@ -1165,6 +1190,8 @@ async def create_payment(body: PaymentIn, response: Response, p: Change, db: DB)
     existing = await _by_key(db, body.idempotency_key)
     if existing is None:
         enrollment, cohort = await _enrollment(db, p, body.enrollment_id, for_update=True)
+        if enrollment.removed_at is not None:  # no new money for a student taken out
+            raise DomainError(PAYMENT_ENROLLMENT_REMOVED)
         if enrollment.donor_id is not None:
             raise DomainError(PAYMENT_DONOR_FUNDED)
         if enrollment.not_paying:
@@ -1247,6 +1274,158 @@ async def create_payment(body: PaymentIn, response: Response, p: Change, db: DB)
     return _out(*row)
 
 
+# ---- reconciliation («Сверка») -------------------------------------------------------------
+# The confirmer checks the paper receipts a manager brings and confirms that manager's pending
+# payments in one go. Who entered a payment is the author of its `payment.create` audit entry
+# (an imported payment has none: «Не указано»).
+
+RECONCILE_CAP = 2000
+UNKNOWN_AUTHOR = "Не указано"
+Creator = aliased(AppUser)
+
+
+def _created_by() -> Any:
+    """The `payment.create` entry of a payment (outer-joined: an imported one has none)."""
+    return and_(
+        AuditLog.entity == "payment",
+        AuditLog.action == "payment.create",
+        AuditLog.entity_id == cast(Payment.id, Text),
+    )
+
+
+@router.get("/reconcile")
+async def reconcile(
+    p: Confirm,
+    db: DB,
+    branch_id: uuid.UUID | None = None,
+    created_by: uuid.UUID | None = None,
+    paid_to: Day | None = None,
+) -> dict[str, Any]:
+    """Pending payments of live enrollments in the caller's scope, grouped by who entered them."""
+    where: list[ColumnElement[bool]] = [
+        *cohort_filters(p),
+        Payment.status == PENDING,
+        Enrollment.live(),
+    ]
+    if branch_id:
+        where.append(Cohort.branch_id == branch_id)
+    if created_by:
+        where.append(AuditLog.user_id == created_by)
+    if paid_to:
+        where.append(Payment.paid_at <= paid_to)
+    rows = (
+        await db.execute(
+            payment_joined(
+                select(
+                    Payment, Student.full_name, Cohort.code, Course.name, Branch.name
+                ).add_columns(AuditLog.user_id, Creator.full_name)
+            )
+            .join(Course, Course.id == Cohort.course_id)
+            .join(Branch, Branch.id == Cohort.branch_id)
+            .outerjoin(AuditLog, _created_by())
+            .outerjoin(Creator, Creator.id == AuditLog.user_id)
+            .where(*where)
+            .order_by(Payment.paid_at, Payment.created_at, Payment.id)
+            .limit(RECONCILE_CAP + 1)
+        )
+    ).all()
+    truncated = len(rows) > RECONCILE_CAP
+    groups: dict[uuid.UUID | None, dict[str, Any]] = {}
+    for pay, student, code, course, branch, author_id, author in rows[:RECONCILE_CAP]:
+        g = groups.setdefault(
+            author_id if author is not None else None,
+            {
+                "user_id": author_id if author is not None else None,
+                "user_name": author or UNKNOWN_AUTHOR,
+                "count": 0,
+                "sum": ZERO,
+                "items": [],
+            },
+        )
+        g["count"] += 1
+        g["sum"] += pay.amount
+        g["items"].append(
+            {
+                "id": pay.id,
+                "version": pay.version,
+                "student_name": student,
+                "cohort_code": code,
+                "course_name": course,
+                "branch_name": branch,
+                "month_no": pay.month_no,
+                "amount": pay.amount,
+                "discount_percent": pay.discount_percent,
+                "discount_amount": pay.discount_amount,
+                "method": pay.method,
+                "paid_at": pay.paid_at,
+                "note": pay.note,
+                "created_at": pay.created_at,
+            }
+        )
+    out = sorted(
+        groups.values(),
+        key=lambda g: (g["user_id"] is None, -g["sum"], g["user_name"], str(g["user_id"])),
+    )
+    return {
+        "groups": out,
+        "count": sum(g["count"] for g in out),
+        "sum": sum((g["sum"] for g in out), ZERO),
+        "truncated": truncated,
+    }
+
+
+class BatchItem(Strict):
+    id: uuid.UUID
+    version: Annotated[int, Field(ge=1)]
+
+
+class BatchIn(Strict):
+    items: Annotated[list[BatchItem], Field(min_length=1, max_length=500)]
+
+
+@router.post("/confirm-batch")
+async def confirm_batch(body: BatchIn, p: Confirm, db: DB) -> dict[str, Any]:
+    """Confirm the payments the confirmer checked. One that cannot be confirmed as it was seen is
+    skipped with a reason, never failing the rest: not found (or out of scope), the student
+    removed from the cohort, already confirmed, or edited since it was loaded (stale version).
+    Rows are locked in id order, so two confirmers at once never confirm one twice."""
+    wanted: dict[uuid.UUID, int] = {}
+    for item in body.items:
+        wanted.setdefault(item.id, item.version)
+    rows = (
+        await db.execute(
+            payment_joined(select(Payment, Student, Cohort, Enrollment.removed_at))
+            .where(Payment.id.in_(wanted), *cohort_filters(p))
+            .order_by(Payment.id)
+            .with_for_update(of=Payment)
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    found = {r[0].id: r for r in rows}
+    confirmed: list[uuid.UUID] = []
+    skipped: list[dict[str, Any]] = []
+    total = ZERO
+    for pid, version in wanted.items():
+        row = found.get(pid)
+        if row is None:
+            skipped.append({"id": pid, "reason": "not_found"})
+            continue
+        pay, student, cohort, removed_at = row
+        if removed_at is not None:
+            reason = "enrollment_removed"
+        elif pay.status == CONFIRMED:
+            reason = "already_confirmed"
+        elif pay.version != version:
+            reason = "stale_version"
+        else:
+            await _apply_status(db, p, pay, student, cohort, CONFIRMED, "payment.confirm")
+            confirmed.append(pid)
+            total += pay.amount
+            continue
+        skipped.append({"id": pid, "reason": reason})
+    return {"confirmed": confirmed, "skipped": skipped, "confirmed_sum": total}
+
+
 @router.get("/{payment_id}")
 async def get_payment(payment_id: uuid.UUID, p: View, db: DB) -> dict[str, Any]:
     return await _load(db, p, payment_id)
@@ -1321,21 +1500,35 @@ async def _set_status(
     pay: Payment = row[0]
     await check_version(db, pay, version, "payment", lambda: _load(db, p, payment_id))
     if pay.status != status:
-        pay.status = status
-        pay.confirmed_by = p.id if status == CONFIRMED else None
-        pay.confirmed_at = datetime.now(UTC) if status == CONFIRMED else None
-        await db.flush()
-        await record(
-            db,
-            p.id,
-            action,
-            "payment",
-            pay.id,
-            {"status": [PENDING if status == CONFIRMED else CONFIRMED, status]},
-            branch_id=row[2].branch_id,
-            label=_label(row[1], row[2], pay),
-        )
+        await _apply_status(db, p, pay, row[1], row[2], status, action)
     return await _load(db, p, payment_id)
+
+
+async def _apply_status(
+    db: AsyncSession,
+    p: Principal,
+    pay: Payment,
+    student: Student,
+    cohort: Cohort,
+    status: str,
+    action: str,
+) -> None:
+    """Change the status of a locked payment and write its audit entry (one confirm, or one of a
+    batch: the same entry either way)."""
+    pay.status = status
+    pay.confirmed_by = p.id if status == CONFIRMED else None
+    pay.confirmed_at = datetime.now(UTC) if status == CONFIRMED else None
+    await db.flush()
+    await record(
+        db,
+        p.id,
+        action,
+        "payment",
+        pay.id,
+        {"status": [PENDING if status == CONFIRMED else CONFIRMED, status]},
+        branch_id=cohort.branch_id,
+        label=_label(student, cohort, pay),
+    )
 
 
 @router.post("/{payment_id}/confirm")

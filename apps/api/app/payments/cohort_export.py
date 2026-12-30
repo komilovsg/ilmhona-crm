@@ -89,7 +89,8 @@ def _select(
     cohort_id: uuid.UUID | None,
     statuses: tuple[str, ...] | None,
 ) -> Any:
-    where = [*cohort_filters(p), Cohort.status != COHORT_CANCELLED]
+    # a removed student is left out: their money stays in the payments list and its export
+    where = [*cohort_filters(p), Cohort.status != COHORT_CANCELLED, Enrollment.live()]
     if statuses:
         where.append(Cohort.status.in_(statuses))
     if branch_id:

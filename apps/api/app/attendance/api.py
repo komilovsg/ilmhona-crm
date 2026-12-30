@@ -144,6 +144,7 @@ async def _eligible(db: AsyncSession, lesson: Lesson) -> list[tuple[Enrollment, 
         .where(
             Enrollment.cohort_id == lesson.cohort_id,
             Enrollment.status != EXPELLED,
+            Enrollment.live(),
             enrolled_by(lesson.lesson_date),
         )
         .order_by(Student.full_name, Enrollment.id)
@@ -203,6 +204,7 @@ async def _lesson_payload(
             .where(
                 Enrollment.cohort_id == lesson.cohort_id,
                 Enrollment.status != EXPELLED,
+                Enrollment.live(),
                 ~enrolled_by(lesson.lesson_date),
             )
             .order_by(Student.full_name, Enrollment.id)
@@ -265,6 +267,7 @@ async def mark_cell(
                 Enrollment.id == enrollment_id,
                 Enrollment.cohort_id == lesson.cohort_id,
                 Enrollment.status != EXPELLED,  # not on the lesson screen: not markable either
+                Enrollment.live(),
             )
         )
     ).first()
@@ -393,7 +396,11 @@ async def grid_of(db: AsyncSession, cohort: Cohort) -> dict[str, Any]:
         await db.execute(
             select(Enrollment, Student)
             .join(Student, Student.id == Enrollment.student_id)
-            .where(Enrollment.cohort_id == cohort.id, Enrollment.status != EXPELLED)
+            .where(
+                Enrollment.cohort_id == cohort.id,
+                Enrollment.status != EXPELLED,
+                Enrollment.live(),
+            )
             .order_by(Student.full_name, Enrollment.id)
         )
     ).all()
@@ -517,7 +524,11 @@ async def _grade_rows(
     stmt = (
         select(Enrollment, Student.full_name)
         .join(Student, Student.id == Enrollment.student_id)
-        .where(Enrollment.cohort_id == cohort.id, Enrollment.status != EXPELLED)
+        .where(
+            Enrollment.cohort_id == cohort.id,
+            Enrollment.status != EXPELLED,
+            Enrollment.live(),
+        )
         .order_by(Student.full_name, Enrollment.id)
     )
     if limit is not None:
@@ -633,7 +644,7 @@ async def set_grade(
         await db.execute(
             select(Enrollment, Cohort)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
-            .where(Enrollment.id == enrollment_id)
+            .where(Enrollment.id == enrollment_id, Enrollment.live())
         )
     ).first()
     if row is None:

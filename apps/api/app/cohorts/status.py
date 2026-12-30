@@ -83,7 +83,9 @@ async def close_enrollments(db: AsyncSession, cohorts: list[Cohort], actor_id: o
     for e in (
         (
             await db.execute(
-                select(Enrollment).where(Enrollment.cohort_id.in_(ids), Enrollment.status == ACTIVE)
+                select(Enrollment).where(
+                    Enrollment.cohort_id.in_(ids), Enrollment.status == ACTIVE, Enrollment.live()
+                )
             )
         )
         .scalars()
@@ -127,7 +129,7 @@ async def finish_preview(db: AsyncSession, cohort: Cohort, *, lock: bool = False
     query = (
         select(Enrollment, Student.full_name)
         .join(Student, Student.id == Enrollment.student_id)
-        .where(Enrollment.cohort_id == cohort.id)
+        .where(Enrollment.cohort_id == cohort.id, Enrollment.live())
         .order_by(Student.full_name, Enrollment.id)
     )
     if lock:
@@ -388,6 +390,7 @@ async def graduation_changes(
             .where(
                 Enrollment.cohort_id == cohort.id,
                 Enrollment.status.in_((GRADUATE, COMPLETED)),
+                Enrollment.live(),
             )
             .order_by(Student.full_name, Enrollment.id)
         )

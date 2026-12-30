@@ -92,7 +92,9 @@ async def campaign_stats(
         stats[c.id] = {"leads": 0, "converted": 0, "enrolled": 0, "cpl": None, "cac": None}
     if campaigns:
         has_enrollment = exists().where(
-            Enrollment.student_id == Lead.converted_student_id, Enrollment.status != "отчислен"
+            Enrollment.student_id == Lead.converted_student_id,
+            Enrollment.status != "отчислен",
+            Enrollment.live(),
         )
         rows = await db.execute(
             select(

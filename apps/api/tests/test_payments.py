@@ -136,10 +136,11 @@ async def test_bug_05_payment_always_belongs_to_an_enrollment(admin: httpx.Async
         },
     )
     assert r.status_code == 422
-    # and an enrollment that has money cannot be removed from under it
+    # an enrollment that has money is removed softly: the payment stays
     await pay(admin, e)
-    r = await admin.delete(f"/api/v1/enrollments/{e}")
-    assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_payments")
+    r = await admin.delete(f"/api/v1/enrollments/{e}?reason=mistake")
+    assert r.status_code == 204
+    assert (await sql("SELECT count(*) FROM payment WHERE enrollment_id = :e", e=e)) == [(1,)]
 
 
 async def test_bug_05_payers_never_exceed_enrolled(admin: httpx.AsyncClient) -> None:

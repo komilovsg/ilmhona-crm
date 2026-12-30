@@ -110,7 +110,13 @@ async def _new_enrollments(
             select(func.count())
             .select_from(Enrollment)
             .join(Cohort, Cohort.id == Enrollment.cohort_id)
-            .where(*cohort_where, Cohort.status != CANCELLED, day >= since, day <= until)
+            .where(
+                *cohort_where,
+                Cohort.status != CANCELLED,
+                Enrollment.live(),
+                day >= since,
+                day <= until,
+            )
         )
     ).scalar_one()
     return n

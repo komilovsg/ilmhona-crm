@@ -175,14 +175,18 @@ type Actions = {
 };
 
 function RowActions({ p, canPay, a }: { p: PaymentRow; canPay: boolean; a: Actions }) {
-  if (!canPay) return null;
   const pending = p.status === "ожидает";
+  // without the right to confirm, a pending payment waits for someone who has it (the «Сверка»)
+  const waits = pending && !a.canConfirm && <span className="whitespace-nowrap text-xs text-default-500">ждёт подтверждения</span>;
+
+  if (!canPay) return waits ? <div className="flex justify-end">{waits}</div> : null;
 
   // a confirmed payment has one action, taking the confirmation back
   if (!pending && !a.canConfirm) return null;
 
   return (
     <div className="flex items-center justify-end gap-1">
+      {waits}
       {pending && a.canConfirm && (
         <LoadingButton
           color="primary"
@@ -242,6 +246,7 @@ function PaymentsList({ rows, canPay, a }: { rows: PaymentRow[]; canPay: boolean
                   <Link className="text-brand-text" href={`/cohorts/${p.cohort_id}`}>
                     {p.cohort_code}
                   </Link>
+                  {p.enrollment_removed && <div className="text-xs text-default-500">студент удалён из потока</div>}
                 </td>
                 <td className="px-4 py-3">{p.month_no}</td>
                 <td className="whitespace-nowrap px-4 py-3 font-medium">{formatPrice(p.amount)}</td>
@@ -272,6 +277,7 @@ function PaymentsList({ rows, canPay, a }: { rows: PaymentRow[]; canPay: boolean
                 {p.cohort_code}
               </Link>{" "}
               · месяц {p.month_no} · {methodLabel(p.method)}
+              {p.enrollment_removed && <div className="text-xs">студент удалён из потока</div>}
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
               <div>
@@ -573,6 +579,11 @@ export default function PaymentsPage() {
               }}
               path="/api/v1/payments/by-cohort/export"
             />
+            {canConfirm && (
+              <Button as={Link} color="warning" href="/payments/reconcile" startContent={<Icon name="check" size={18} />} variant="flat">
+                Сверка
+              </Button>
+            )}
             {addButton}
           </>
         }

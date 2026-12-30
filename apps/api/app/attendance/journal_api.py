@@ -176,7 +176,7 @@ async def build_plan(
         await db.execute(
             select(Enrollment, Student.full_name)
             .join(Student, Student.id == Enrollment.student_id)
-            .where(Enrollment.cohort_id == cohort.id)
+            .where(Enrollment.cohort_id == cohort.id, Enrollment.live())
             .order_by(Student.full_name, Enrollment.id)
         )
     ).all()
@@ -344,8 +344,13 @@ async def _fill_options(db: AsyncSession, cohort: Cohort, plan: Plan, *, phones:
             select(Student.id, Student.full_name, Student.phone)
             .where(
                 Student.branch_id == cohort.branch_id,
+                # a removed student is offered too: enrolling them puts the old row back
                 ~select(Enrollment.id)
-                .where(Enrollment.cohort_id == cohort.id, Enrollment.student_id == Student.id)
+                .where(
+                    Enrollment.cohort_id == cohort.id,
+                    Enrollment.student_id == Student.id,
+                    Enrollment.live(),
+                )
                 .exists(),
             )
             .order_by(Student.full_name, Student.id)

@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import ColumnElement, exists, func, select
+from sqlalchemy import ColumnElement, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.log import diff_of, record
@@ -69,7 +69,11 @@ def _where(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> list[ColumnElement[bool]]:
-    where: list[ColumnElement[bool]] = list(student_filters(p))
+    # a job tied to an enrollment removed from its cohort hides with it (a restore shows it again)
+    where: list[ColumnElement[bool]] = [
+        *student_filters(p),
+        or_(Employment.enrollment_id.is_(None), Enrollment.live()),
+    ]
     if branch_id:
         p.check_scope(branch_id)
         where.append(Student.branch_id == branch_id)
@@ -200,7 +204,11 @@ async def _check_links(
     graduate = (
         await db.execute(
             select(
-                exists().where(Enrollment.student_id == student_id, Enrollment.status == GRADUATE)
+                exists().where(
+                    Enrollment.student_id == student_id,
+                    Enrollment.status == GRADUATE,
+                    Enrollment.live(),
+                )
             )
         )
     ).scalar_one()
@@ -208,7 +216,11 @@ async def _check_links(
         raise DomainError(NOT_GRADUATE)
     if enrollment_id is not None:
         owner = (
-            await db.execute(select(Enrollment.student_id).where(Enrollment.id == enrollment_id))
+            await db.execute(
+                select(Enrollment.student_id).where(
+                    Enrollment.id == enrollment_id, Enrollment.live()
+                )
+            )
         ).scalar_one_or_none()
         if owner != student_id:
             raise DomainError(EMPLOYMENT_ENROLLMENT_MISMATCH)

@@ -2,10 +2,12 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import clsx from "clsx";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { Button } from "@heroui/button";
+import { Chip } from "@heroui/chip";
 
 import { StudentEmployment } from "./StudentEmployment";
 
@@ -117,7 +119,14 @@ export default function StudentPage() {
     );
 
   const s = student.data;
-  const active = s.enrollments.filter((e) => e.status === "активный");
+  // a cohort the student was removed from: muted, with the reason instead of the status
+  const removedChip = (e: StudentDetail["enrollments"][number]) =>
+    e.removed_at ? (
+      <Chip size="sm" variant="flat">
+        Убран из потока{e.remove_reason ? ` · ${e.remove_reason}` : ""}
+      </Chip>
+    ) : null;
+  const active = s.enrollments.filter((e) => e.status === "активный" && !e.removed_at);
   // one active enrollment: pay for it directly; several: the form opens on this student's search
   const payAction = () => setPaying({ enrollmentId: active.length === 1 ? active[0].id : null, month: null });
 
@@ -193,7 +202,7 @@ export default function StudentPage() {
               </thead>
               <tbody>
                 {s.enrollments.map((e) => (
-                  <tr key={e.id} className="border-b border-divider last:border-0 hover:bg-default-50">
+                  <tr key={e.id} className={clsx("border-b border-divider last:border-0 hover:bg-default-50", e.removed_at && "text-default-500")}>
                     <td className="px-4 py-3 font-medium">
                       <Link className="text-brand-text" href={`/cohorts/${e.cohort_id}`}>
                         {e.cohort_code}
@@ -207,7 +216,7 @@ export default function StudentPage() {
                       <CohortStatus status={e.cohort_status} />
                     </td>
                     <td className="px-4 py-3">
-                      <PersonStatus status={e.status} />
+                      {removedChip(e) ?? <PersonStatus status={e.status} />}
                       {e.needs_review && (
                         <div className="mt-1">
                           <ReviewChip reason={e.review_reason} />
@@ -219,7 +228,7 @@ export default function StudentPage() {
                         <EnrollmentMonths
                           enrollmentId={e.id}
                           legend
-                          onPay={canPay && e.status === "активный" ? (month) => setPaying({ enrollmentId: e.id, month }) : undefined}
+                          onPay={canPay && e.status === "активный" && !e.removed_at ? (month) => setPaying({ enrollmentId: e.id, month }) : undefined}
                         />
                       </td>
                     )}
@@ -235,7 +244,7 @@ export default function StudentPage() {
           </div>
           <ul data-rows className="space-y-3 md:hidden">
             {s.enrollments.map((e) => (
-              <li key={e.id} className="rounded-2xl bg-content1 p-4">
+              <li key={e.id} className={clsx("rounded-2xl bg-content1 p-4", e.removed_at && "text-default-500")}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <Link className="font-medium text-brand-text" href={`/cohorts/${e.cohort_id}`}>
@@ -243,7 +252,7 @@ export default function StudentPage() {
                     </Link>
                     <div className="truncate text-sm">{e.course_name}</div>
                   </div>
-                  <PersonStatus status={e.status} />
+                  {removedChip(e) ?? <PersonStatus status={e.status} />}
                 </div>
                 {e.needs_review && (
                   <div className="mt-2">
@@ -259,7 +268,7 @@ export default function StudentPage() {
                     <EnrollmentMonths
                       enrollmentId={e.id}
                       legend
-                      onPay={canPay && e.status === "активный" ? (month) => setPaying({ enrollmentId: e.id, month }) : undefined}
+                      onPay={canPay && e.status === "активный" && !e.removed_at ? (month) => setPaying({ enrollmentId: e.id, month }) : undefined}
                     />
                   </div>
                 )}

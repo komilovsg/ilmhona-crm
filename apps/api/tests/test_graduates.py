@@ -197,20 +197,12 @@ async def test_certificate_blocks_the_automatic_demotion(admin: httpx.AsyncClien
 # ---- deleting an enrollment --------------------------------------------------------------
 
 
-async def test_enrollment_with_payments_cannot_be_deleted(admin: httpx.AsyncClient) -> None:
-    cohort = await running_cohort(admin)
-    e = await enroll(admin, cohort, "Платил")
-    await pay(admin, e)
-    r = await admin.delete(f"{E}/{e}")
-    assert (r.status_code, r.json()["code"]) == (409, "enrollment_has_payments")
-    assert (await sql("SELECT count(*) FROM enrollment"))[0][0] == 1
-
-
-async def test_deleting_an_enrollment_names_the_lost_marks_and_grade(
+async def test_removing_an_enrollment_keeps_its_payment_marks_and_grade(
     admin: httpx.AsyncClient,
 ) -> None:
     cohort = await running_cohort(admin)
-    e = await enroll(admin, cohort, "Без оплат")
+    e = await enroll(admin, cohort, "Платил")
+    await pay(admin, e)
     await grade(admin, e, 20, 20)
     lesson = (await sql("SELECT id FROM lesson WHERE cohort_id = :c LIMIT 1", c=cohort["id"]))[0][0]
     await sql(
@@ -218,10 +210,16 @@ async def test_deleting_an_enrollment_names_the_lost_marks_and_grade(
         l=lesson,
         e=e,
     )
-    assert (await admin.delete(f"{E}/{e}")).status_code == 204
-    log = (await admin.get("/api/v1/audit", params={"action": "enrollment.delete"})).json()
-    text = log["items"][0]["text"]
-    assert "убран из потока" in text and "1 отметка посещаемости" in text and "оценки" in text
+    assert (await admin.delete(f"{E}/{e}?reason=mistake")).status_code == 204
+    kept = await sql(
+        "SELECT (SELECT count(*) FROM payment WHERE enrollment_id = e.id), "
+        "(SELECT count(*) FROM attendance WHERE enrollment_id = e.id), "
+        "(SELECT points FROM grade_score WHERE enrollment_id = e.id AND category_key = 'final'), "
+        "e.remove_reason FROM enrollment e"
+    )
+    assert kept == [(1, 1, 20, "mistake")]
+    log = (await admin.get("/api/v1/audit", params={"action": "enrollment.remove"})).json()
+    assert "оплаты сохранены: 1" in log["items"][0]["text"]
 
 
 # ---- lists and Excel ---------------------------------------------------------------------

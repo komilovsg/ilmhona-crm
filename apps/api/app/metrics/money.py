@@ -24,6 +24,8 @@
   paid plus the discount (`COVERED`); income stays the money received, discounts are their own sum.
 - «Оплатили» (#5) = enrollments with ≥ 1 confirmed payment among the enrolled (not expelled), so
   it can never exceed «записались».
+- A removed enrollment (`Enrollment.live`) owes nothing and counts in no student figure, but its
+  confirmed payments stay in income, the payment lists and their totals: that money came in.
 - Income = confirmed payments; payroll (расходы ЗП, #9) = the sum of instructor payouts, never the
   schedule; ads = budgets of the campaigns that started in the period (stage 3); profit = income −
   ads − payroll. With a period: income by payment date, payroll by payout date, ads by start date.
@@ -166,11 +168,12 @@ def calendar_month_no(
 
 
 def debtor_where() -> list[ColumnElement[bool]]:
-    """Enrollments that can owe: not expelled, not funded by a donor nor «не платит», in a cohort
-    that is not cancelled. The debtors list, the dashboard's total debt, this month's expected
-    money and the payment form's choices share it."""
+    """Enrollments that can owe: not expelled nor removed, not funded by a donor nor «не платит»,
+    in a cohort that is not cancelled. The debtors list, the dashboard's total debt, this month's
+    expected money and the payment form's choices share it."""
     return [
         Enrollment.status != EXPELLED,
+        Enrollment.live(),  # a student taken out of the cohort owes nothing more
         ~owes_nothing_clause(),
         Cohort.status != CANCELLED,
     ]
@@ -483,6 +486,7 @@ async def cohort_payers(db: AsyncSession, cohort_ids: list[uuid.UUID]) -> dict[u
         .where(
             Enrollment.cohort_id.in_(cohort_ids),
             Enrollment.status != EXPELLED,
+            Enrollment.live(),
             Payment.status == CONFIRMED,
         )
         .group_by(Enrollment.cohort_id)
@@ -640,7 +644,7 @@ async def instructor_stats(
     r_students = await db.execute(
         select(Cohort.instructor_id, func.count(func.distinct(Enrollment.student_id)))
         .join(Enrollment, Enrollment.cohort_id == Cohort.id)
-        .where(*own, Enrollment.status != EXPELLED)
+        .where(*own, Enrollment.status != EXPELLED, Enrollment.live())
         .group_by(Cohort.instructor_id)
     )
     for i, n in r_students.all():

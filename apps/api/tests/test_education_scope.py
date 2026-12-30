@@ -48,7 +48,7 @@ async def test_other_branch_is_404_everywhere(admin: httpx.AsyncClient, login_as
         mgr.get(f"{C}/{cohort['id']}/enrollments"),
         mgr.post(f"{C}/{cohort['id']}/enrollments", json={"student_id": str(student)}),
         mgr.patch(f"/api/v1/enrollments/{enrollment['id']}", json={"status": "отчислен"}),
-        mgr.delete(f"/api/v1/enrollments/{enrollment['id']}"),
+        mgr.delete(f"/api/v1/enrollments/{enrollment['id']}?reason=mistake"),
         mgr.get(f"{STUDENTS}/{student}"),
         mgr.patch(f"{STUDENTS}/{student}", json={"full_name": "x"}),
         mgr.delete(f"{STUDENTS}/{student}"),
