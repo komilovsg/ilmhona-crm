@@ -175,14 +175,18 @@ type Actions = {
 };
 
 function RowActions({ p, canPay, a }: { p: PaymentRow; canPay: boolean; a: Actions }) {
-  if (!canPay) return null;
   const pending = p.status === "ожидает";
+  // without the right to confirm, a pending payment waits for someone who has it (the «Сверка»)
+  const waits = pending && !a.canConfirm && <span className="whitespace-nowrap text-xs text-default-500">ждёт подтверждения</span>;
+
+  if (!canPay) return waits ? <div className="flex justify-end">{waits}</div> : null;
 
   // a confirmed payment has one action, taking the confirmation back
   if (!pending && !a.canConfirm) return null;
 
   return (
     <div className="flex items-center justify-end gap-1">
+      {waits}
       {pending && a.canConfirm && (
         <LoadingButton
           color="primary"
@@ -575,6 +579,11 @@ export default function PaymentsPage() {
               }}
               path="/api/v1/payments/by-cohort/export"
             />
+            {canConfirm && (
+              <Button as={Link} color="warning" href="/payments/reconcile" startContent={<Icon name="check" size={18} />} variant="flat">
+                Сверка
+              </Button>
+            )}
             {addButton}
           </>
         }

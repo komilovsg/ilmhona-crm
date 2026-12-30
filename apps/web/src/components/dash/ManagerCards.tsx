@@ -7,6 +7,7 @@ import { motion } from "framer-motion";
 import { EmptyState, QueryState } from "@/components/QueryState";
 import { Bone } from "@/components/Skeletons";
 import { useCard } from "@/hooks/dash";
+import { useCanConfirmPayment } from "@/hooks/money";
 import { useReducedMotion } from "@/lib/client-store";
 import { type CallLead, type SeatRow, type Tile, type Week, plural, shortDate, whatsappHref } from "@/lib/dash";
 import { formatPrice } from "@/lib/education";
@@ -18,7 +19,7 @@ import { CardSkeleton, DashCard, GrowX, TONE_TEXT } from "./shell";
 
 type TileView = { label: string; hint: string; href: string; accent: string; extra?: { text: string; href: string } };
 
-function viewOf(t: Tile): TileView {
+function viewOf(t: Tile, canConfirm: boolean): TileView {
   switch (t.key) {
     case "callbacks":
       return {
@@ -37,7 +38,13 @@ function viewOf(t: Tile): TileView {
         extra: { text: `в активных потоках: ${t.active_count} · ${formatPrice(t.active_sum)}`, href: "/payments?tab=debtors" },
       };
     case "pending":
-      return { label: "Подтвердить оплаты", hint: formatPrice(t.sum), href: "/payments?status=ожидает", accent: "border-t-warning" };
+      return {
+        label: "Подтвердить оплаты",
+        hint: formatPrice(t.sum),
+        // who may confirm goes to the «Сверка»; the others see the pending list
+        href: canConfirm ? "/payments/reconcile" : "/payments?status=ожидает",
+        accent: "border-t-warning",
+      };
     case "overdue_cohorts":
       return {
         label: "Срок вышел",
@@ -60,6 +67,7 @@ function viewOf(t: Tile): TileView {
 export function QueuesCard({ branch }: { branch: string }) {
   const query = useCard<{ tiles: Tile[] }>("queues", branch);
   const reduced = useReducedMotion();
+  const canConfirm = useCanConfirmPayment();
 
   return (
     <QueryState
@@ -75,7 +83,7 @@ export function QueuesCard({ branch }: { branch: string }) {
       {(d) => (
         <ul className="grid grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))] gap-3.5" aria-label="Очереди на сегодня">
           {d.tiles.map((t, i) => {
-            const v = viewOf(t);
+            const v = viewOf(t, canConfirm);
 
             return (
               <motion.li
