@@ -163,15 +163,71 @@ async def test_two_concurrent_batches_never_duplicate_a_number(admin: httpx.Asyn
     a, b = await asyncio.gather(
         issue(admin, cohort, tid, everyone), issue(admin, cohort, tid, list(reversed(everyone)))
     )
-    assert sorted((a.status_code, b.status_code)) == [201, 409]
-    lost = a if a.status_code == 409 else b
-    assert lost.json()["code"] == "cert_already_issued"
+    # the one that waited reissues what the other issued
+    assert (a.status_code, b.status_code) == (201, 201)
+    actions = sorted(r.json()["items"][0]["action"] for r in (a, b))
+    assert actions == ["issued", "reissued"]
     numbers = [r[0] for r in await sql("SELECT number FROM certificate")]
-    assert len(numbers) == 6 and len(set(numbers)) == 6
-    assert (await sql("SELECT count(DISTINCT enrollment_id) FROM certificate"))[0][0] == 6
-    # the second try is a 409 as well
-    again = await issue(admin, cohort, tid, everyone[:1])
-    assert again.status_code == 409
+    assert len(numbers) == 12 and len(set(numbers)) == 6
+    valid = await sql(
+        "SELECT count(*), count(DISTINCT enrollment_id), count(DISTINCT number) "
+        "FROM certificate WHERE status = 'valid'"
+    )
+    assert tuple(valid[0]) == (6, 6, 6)
+
+
+async def test_a_batch_reissues_those_who_already_hold_one(admin: httpx.AsyncClient) -> None:
+    tid = await make_template()
+    cohort, ids = await graduates(admin, 2)
+    first_id, second_id = ids.values()
+    old = (await issue(admin, cohort, tid, [first_id])).json()["items"][0]
+    assert old["action"] == "issued"
+    body = (await admin.get(url(cohort, "check"))).json()
+    assert body["counts"] == {"ready": 1, "issued": 1, "fix": 0}
+    await sql(
+        "UPDATE student SET full_name = 'Новое Имя' WHERE full_name = :n", n=old["student_name"]
+    )
+    r = await issue(admin, cohort, tid, [first_id, second_id], custom={"course.name": "Иначе"})
+    assert r.status_code == 201, r.text
+    by = {i["enrollment_id"]: i for i in r.json()["items"]}
+    assert (by[first_id]["action"], by[second_id]["action"]) == ("reissued", "issued")
+    assert by[first_id]["number"] == old["number"] and by[first_id]["student_name"] == "Новое Имя"
+    was = (await admin.get(f"{REG}/{old['id']}")).json()
+    assert was["status"] == "replaced" and was["replaced_by_id"] == by[first_id]["id"]
+    new = (await admin.get(f"{REG}/{by[first_id]['id']}")).json()
+    assert new["status"] == "valid" and new["custom"] == {"course.name": "Иначе"}
+    log = (await admin.get("/api/v1/audit", params={"action": "certificate.reissue"})).json()
+    assert log["total"] == 1
+
+
+async def test_a_reissue_takes_edited_values_and_a_language(admin: httpx.AsyncClient) -> None:
+    tid = await make_template()
+    cohort, ids = await graduates(admin, 1)
+    cert = (await issue(admin, cohort, tid, list(ids.values()))).json()["items"][0]
+    form = (await admin.get(f"{REG}/{cert['id']}/reissue-form")).json()
+    values = {f["key"]: f["value"] for f in form["fields"]}
+    assert values["student.full_name"] == "Студент00 Имя" and form["custom"] == {}
+    assert "certificate.number" not in values
+    r = await admin.post(
+        f"{REG}/{cert['id']}/reissue",
+        json={"comment": "правка", "lang": "en", "custom": {"course.name": "Свой курс"}},
+    )
+    assert r.status_code == 201, r.text
+    new = (await admin.get(f"{REG}/{r.json()['id']}")).json()
+    assert new["lang"] == "en" and new["values"]["course.name"] == "Свой курс"
+    assert new["number"] == cert["number"]
+    # without `custom` the hand-typed values stay; an empty one drops them
+    kept = await admin.post(f"{REG}/{new['id']}/reissue", json={"comment": "ещё"})
+    got = (await admin.get(f"{REG}/{kept.json()['id']}")).json()
+    assert got["values"]["course.name"] == "Свой курс"
+    r = await admin.post(f"{REG}/{got['id']}/reissue", json={"comment": "сброс", "custom": {}})
+    assert (await admin.get(f"{REG}/{r.json()['id']}")).json()["custom"] == {}
+    # a name cannot be blanked
+    r = await admin.post(
+        f"{REG}/{r.json()['id']}/reissue",
+        json={"comment": "x", "custom": {"student.full_name": " "}},
+    )
+    assert (r.status_code, r.json()["code"]) == (422, "cert_custom_invalid")
 
 
 async def test_ids_of_another_cohort_are_404(admin: httpx.AsyncClient) -> None:
@@ -197,7 +253,11 @@ async def test_single_issue_and_the_comment(admin: httpx.AsyncClient) -> None:
     assert cert["number"].startswith("CERT-") and cert["student_name"] == "Студент00 Имя"
     got = (await admin.get(f"{REG}/{cert['id']}")).json()
     assert got["comment"] == "по просьбе" and got["status"] == "valid"
-    assert (await admin.post(f"/api/v1/enrollments/{eid}/certificate", json={})).status_code == 409
+    # issuing over it reissues: same number, the old one replaced
+    r = await admin.post(f"/api/v1/enrollments/{eid}/certificate", json={})
+    assert r.status_code == 201, r.text
+    assert (r.json()["action"], r.json()["number"]) == ("reissued", cert["number"])
+    assert (await admin.get(f"{REG}/{cert['id']}")).json()["replaced_by_id"] == r.json()["id"]
     # the graduates screen numbering is the same number
     assert (await sql("SELECT certificate_no FROM enrollment WHERE id = :i", i=eid))[0][0] == cert[
         "number"

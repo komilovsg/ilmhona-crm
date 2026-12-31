@@ -11,6 +11,8 @@ import {
   mergePdfs,
   progressLabel,
   selectable,
+  picked,
+  reissueCustom,
   uniqueName,
   zipPdfs,
   type CheckItem,
@@ -42,8 +44,27 @@ test("progress reads «12 из 18»", () => {
   assert.equal(issueLabel(0), "Выдать");
 });
 
-test("only ready rows are selectable", () => {
-  assert.deepEqual(selectable([item("ready"), item("issued"), item("fix")]).map((i) => i.status), ["ready"]);
+test("ready and issued rows are selectable, only ready ones are ticked by default", () => {
+  const rows = [item("ready"), item("issued"), item("fix")].map((i) => ({ ...i, enrollment_id: i.status }));
+
+  assert.deepEqual(selectable(rows).map((i) => i.status), ["ready", "issued"]);
+  assert.deepEqual(picked(rows, new Set()).map((i) => i.status), ["ready"]);
+  assert.deepEqual(picked(rows, new Set(["ready", "issued"])).map((i) => i.status), ["issued"]);
+});
+
+test("a reissue sends only the old hand-typed values and the changed fields", () => {
+  const form = {
+    template_id: "t",
+    lang: "ru" as const,
+    custom: { "course.name": "Old" },
+    fields: [
+      { key: "student.full_name", label: "n", type: "text" as const, value: "A" },
+      { key: "certificate.issued_date", label: "d", type: "date" as const, value: "2026-01-02" },
+    ],
+  };
+
+  assert.deepEqual(reissueCustom(form, { "student.full_name": "A", "certificate.issued_date": "" }), { "course.name": "Old" });
+  assert.deepEqual(reissueCustom(form, { "student.full_name": "B" }), { "course.name": "Old", "student.full_name": "B" });
 });
 
 test("file names stay unique inside one archive", () => {

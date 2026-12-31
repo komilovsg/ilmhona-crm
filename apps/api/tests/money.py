@@ -1,5 +1,6 @@
 """Fixtures for the money tests: running cohorts, enrollments, payments, payouts (all fake)."""
 
+import calendar
 import uuid
 from datetime import date
 from typing import Any
@@ -20,7 +21,9 @@ I = "/api/v1/instructors"  # noqa: E741
 
 def add_months(d: date, n: int) -> date:
     index = d.year * 12 + d.month - 1 + n
-    return date(index // 12, index % 12 + 1, d.day)
+    year, month = index // 12, index % 12 + 1
+    # clamp: Dec 31 minus one month is Nov 30, not an error
+    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
 
 
 def this_month() -> date:

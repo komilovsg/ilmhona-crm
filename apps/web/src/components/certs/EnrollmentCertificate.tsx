@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@heroui/button";
 
 import { CertCommentModal } from "@/components/certs/CertCommentModal";
+import { ReissueModal } from "@/components/certs/ReissueModal";
 import { fetchCertPdf, saveBytes, toastNotReady, useCertSettings, useRefreshIssued } from "@/hooks/certs";
 import { useMe } from "@/hooks/queries";
 import { api } from "@/lib/api";
@@ -13,13 +14,12 @@ import { can } from "@/lib/permissions";
 import type { Paged } from "@/lib/reports-types";
 import { notify, notifyError } from "@/lib/toast";
 
-type Act = "issue" | "reissue";
-
 /** «Сертификат» of one enrollment on the student card: the valid one, or the way to issue it. */
 export function EnrollmentCertificate({ enrollmentId, cohortId, status }: { enrollmentId: string; cohortId: string; status: string }) {
   const { data: me } = useMe();
   const refresh = useRefreshIssued();
-  const [act, setAct] = useState<Act | null>(null);
+  const [act, setAct] = useState<"issue" | null>(null);
+  const [reissuing, setReissuing] = useState<CertRow | null>(null);
   const sees = !!me && can(me.permissions, "certificates", "view");
   const canChange = !!me && can(me.permissions, "certificates", "change");
   const graduate = status === "выпускник";
@@ -42,13 +42,10 @@ export function EnrollmentCertificate({ enrollmentId, cohortId, status }: { enro
     onError: notifyError,
   });
   const run = useMutation({
-    mutationFn: (text: string) =>
-      act === "reissue"
-        ? api(`/api/v1/certificates/${cert!.id}/reissue`, { method: "POST", body: { comment: text } })
-        : api(`/api/v1/enrollments/${enrollmentId}/certificate`, { method: "POST", body: { comment: text || undefined } }),
+    mutationFn: (text: string) => api(`/api/v1/enrollments/${enrollmentId}/certificate`, { method: "POST", body: { comment: text || undefined } }),
     onSuccess: () => {
       void refresh();
-      notify(act === "reissue" ? "Сертификат перевыпущен" : "Сертификат выдан");
+      notify("Сертификат выдан");
       setAct(null);
     },
     onError: (e) => {
@@ -71,7 +68,7 @@ export function EnrollmentCertificate({ enrollmentId, cohortId, status }: { enro
             Скачать
           </Button>
           {canChange && (
-            <Button className="h-8 min-w-0 px-2" size="sm" variant="light" onPress={() => setAct("reissue")}>
+            <Button className="h-8 min-w-0 px-2" size="sm" variant="light" onPress={() => setReissuing(cert)}>
               Перевыпустить
             </Button>
           )}
@@ -83,20 +80,19 @@ export function EnrollmentCertificate({ enrollmentId, cohortId, status }: { enro
       ) : (
         <span className="text-default-400">—</span>
       )}
+      {reissuing && <ReissueModal cert={reissuing} onClose={() => setReissuing(null)} />}
       {act && (
         <CertCommentModal
-          confirmLabel={act === "reissue" ? "Перевыпустить" : "Выдать"}
+          confirmLabel="Выдать"
           intro={
-            act === "reissue"
-              ? "Старый сертификат станет «Заменён», выдастся новый с тем же номером и актуальными данными."
-              : graduate
-                ? "Студенту будет выдан сертификат с новым номером."
-                : "Студент не выпускник: сертификат выдаётся по разрешению в настройках, запись попадёт в журнал."
+            graduate
+              ? "Студенту будет выдан сертификат с новым номером."
+              : "Студент не выпускник: сертификат выдаётся по разрешению в настройках, запись попадёт в журнал."
           }
           isLoading={run.isPending}
           label="Комментарий"
-          title={act === "reissue" ? "Перевыпустить сертификат" : "Выдать сертификат"}
-          required={act === "reissue" || !graduate}
+          required={!graduate}
+          title="Выдать сертификат"
           onClose={() => setAct(null)}
           onSubmit={(text) => run.mutate(text)}
         />

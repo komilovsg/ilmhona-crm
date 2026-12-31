@@ -164,11 +164,21 @@ async def test_issue_numbers_audits_and_lists_in_the_registry(admin: httpx.Async
     r = await post(admin, "issue", data, tid, branch_id=branch)
     assert (r.status_code, r.json()["code"]) == (409, "cert_bulk_empty")
     assert await count_certs() == 2
-    # a batch certificate cannot be reissued, but can be revoked
-    assert (
-        await admin.post(f"{REG}/{row['id']}/reissue", json={"comment": "x"})
-    ).status_code == 409
-    rv = await admin.post(f"{REG}/{row['id']}/revoke", json={"reason": "ошибка"})
+    # a batch certificate is reissued from its stored values, edited on the way
+    form = (await admin.get(f"{REG}/{row['id']}/reissue-form")).json()
+    assert {f["key"] for f in form["fields"]} >= {"student.full_name", "course.name"}
+    r = await admin.post(
+        f"{REG}/{row['id']}/reissue",
+        json={"comment": "опечатка", "custom": {"student.full_name": "Правильное Имя"}},
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["number"] == row["number"] and r.json()["student_name"] == "Правильное Имя"
+    new = (await admin.get(f"{REG}/{r.json()['id']}")).json()
+    assert new["batch_id"] == body["batch_id"] and new["values"]["student.first_name"] == "Имя"
+    assert new["enrollment_id"] is None and new["status"] == "valid"
+    assert (await admin.get(f"{REG}/{row['id']}")).json()["status"] == "replaced"
+    assert "Правильное Имя" in pdf_text((await admin.get(f"{REG}/{new['id']}/pdf")).content)
+    rv = await admin.post(f"{REG}/{new['id']}/revoke", json={"reason": "ошибка"})
     assert rv.status_code == 200 and rv.json()["status"] == "revoked"
     # the ZIP holds a PDF per certificate
     z = await admin.get(f"{BULK}/{body['batch_id']}/zip")

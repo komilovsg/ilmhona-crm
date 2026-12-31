@@ -537,7 +537,7 @@ async def batch_zip(batch_id: uuid.UUID, p: View, db: DB) -> Response:
         (
             await db.execute(
                 select(Certificate)
-                .where(Certificate.batch_id == batch_id)
+                .where(Certificate.batch_id == batch_id, Certificate.status != "replaced")
                 .order_by(Certificate.number)
             )
         ).scalars()

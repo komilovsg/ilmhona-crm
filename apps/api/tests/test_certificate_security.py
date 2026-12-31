@@ -153,8 +153,9 @@ async def test_parallel_single_issues_reissues_and_revokes_leave_one_valid(
     _, ids = await graduates(admin)
     single = f"/api/v1/enrollments/{ids[0]}/certificate"
     a, b = await asyncio.gather(admin.post(single, json={}), admin.post(single, json={}))
-    assert sorted((a.status_code, b.status_code)) == [201, 409]
-    first = (a if a.status_code == 201 else b).json()
+    assert (a.status_code, b.status_code) == (201, 201)
+    assert sorted((a.json()["action"], b.json()["action"])) == ["issued", "reissued"]
+    first = (a if a.json()["action"] == "reissued" else b).json()
     a, b = await asyncio.gather(
         admin.post(f"{REG}/{first['id']}/reissue", json={"comment": "опечатка"}),
         admin.post(f"{REG}/{first['id']}/reissue", json={"comment": "опечатка"}),

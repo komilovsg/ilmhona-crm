@@ -11,6 +11,7 @@ import { IssueSettingsTab } from "@/components/cert/IssueSettingsTab";
 import { RulesTab } from "@/components/cert/RulesTab";
 import { TemplatesTab } from "@/components/cert/TemplatesTab";
 import { CertCommentModal } from "@/components/certs/CertCommentModal";
+import { ReissueModal } from "@/components/certs/ReissueModal";
 import { DateField } from "@/components/DateField";
 import { ExportButton } from "@/components/ExportButton";
 import { useUrlPage, useUrlState } from "@/hooks/url-state";
@@ -23,7 +24,7 @@ import { RowMenu, type MenuAction } from "@/components/RowMenu";
 import { Segmented } from "@/components/Segmented";
 import { SelectField } from "@/components/SelectField";
 import { ListSkeleton } from "@/components/Skeletons";
-import { fetchCertPdf, saveBytes, toastNotReady, useCanIssueCerts, useRefreshIssued, useTemplates } from "@/hooks/certs";
+import { fetchCertPdf, saveBytes, useCanIssueCerts, useRefreshIssued, useTemplates } from "@/hooks/certs";
 import { useCourses, useInstructors } from "@/hooks/education";
 import { useIsSuperadmin } from "@/hooks/goals";
 import { useBranches, useMe } from "@/hooks/queries";
@@ -84,8 +85,6 @@ function Who({ r, block }: { r: CertRow; block?: boolean }) {
 
 const TAB_DEFAULT = { tab: "issued" as Tab };
 
-type Pending = { row: CertRow; kind: "reissue" | "revoke" };
-
 type Tab = "issued" | "templates" | "director" | "rules" | "issue";
 
 export default function CertificatesPage() {
@@ -145,7 +144,8 @@ function Registry({ tabs }: { tabs: ReactNode }) {
   const refresh = useRefreshIssued();
   const [f, setF] = useUrlState(NO_FILTERS);
   const [page, setPage] = useUrlPage();
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [revoking, setRevoking] = useState<CertRow | null>(null);
+  const [reissuing, setReissuing] = useState<CertRow | null>(null);
   const filtered = JSON.stringify(f) !== JSON.stringify(NO_FILTERS);
   const set = (next: Filters) => {
     setF(next);
@@ -166,20 +166,17 @@ function Registry({ tabs }: { tabs: ReactNode }) {
     },
     onError: notifyError,
   });
-  const act = useMutation({
-    mutationFn: ({ row, kind, text }: Pending & { text: string }) =>
-      kind === "reissue"
-        ? api(`/api/v1/certificates/${row.id}/reissue`, { method: "POST", body: { comment: text } })
-        : api(`/api/v1/certificates/${row.id}/revoke`, { method: "POST", body: { reason: text } }),
-    onSuccess: (_, { kind }) => {
+  const revoke = useMutation({
+    mutationFn: ({ row, reason }: { row: CertRow; reason: string }) => api(`/api/v1/certificates/${row.id}/revoke`, { method: "POST", body: { reason } }),
+    onSuccess: () => {
       void refresh();
-      setPending(null);
-      notify(kind === "reissue" ? "Сертификат перевыпущен" : "Сертификат аннулирован");
+      setRevoking(null);
+      notify("Сертификат аннулирован");
     },
     onError: (e) => {
       void refresh();
-      setPending(null);
-      if (!toastNotReady(e)) notifyError(e);
+      setRevoking(null);
+      notifyError(e);
     },
   });
 
@@ -187,12 +184,16 @@ function Registry({ tabs }: { tabs: ReactNode }) {
     { key: "pdf", label: "Скачать", icon: "download" },
     ...(canChange && r.status === "valid"
       ? [
-          ...(r.cohort_id ? [{ key: "reissue", label: "Перевыпустить", icon: "edit" }] : []),
+          { key: "reissue", label: "Перевыпустить", icon: "edit" },
           { key: "revoke", label: "Аннулировать", icon: "ban", danger: true },
         ]
       : []),
   ];
-  const onAction = (r: CertRow, key: string) => (key === "pdf" ? download.mutate(r) : setPending({ row: r, kind: key as Pending["kind"] }));
+  const onAction = (r: CertRow, key: string) => {
+    if (key === "pdf") download.mutate(r);
+    else if (key === "reissue") setReissuing(r);
+    else setRevoking(r);
+  };
   const menu = (r: CertRow) => <RowMenu actions={actions(r)} label={`Действия: ${r.number}`} onAction={(k) => onAction(r, k)} />;
 
   return (
@@ -332,20 +333,17 @@ function Registry({ tabs }: { tabs: ReactNode }) {
         )}
       </QueryState>
 
-      {pending && (
+      {reissuing && <ReissueModal cert={reissuing} onClose={() => setReissuing(null)} />}
+      {revoking && (
         <CertCommentModal
-          confirmLabel={pending.kind === "reissue" ? "Перевыпустить" : "Аннулировать"}
-          danger={pending.kind === "revoke"}
-          intro={
-            pending.kind === "reissue"
-              ? `Сертификат ${pending.row.number} (${pending.row.student_name}) станет «Заменён», выдастся новый с тем же номером и актуальными данными.`
-              : `Сертификат ${pending.row.number} (${pending.row.student_name}) станет «Аннулирован». Отменить это нельзя.`
-          }
-          isLoading={act.isPending}
-          label={pending.kind === "reissue" ? "Комментарий" : "Причина аннулирования"}
-          title={pending.kind === "reissue" ? "Перевыпустить сертификат" : "Аннулировать сертификат"}
-          onClose={() => setPending(null)}
-          onSubmit={(text) => act.mutate({ ...pending, text })}
+          danger
+          confirmLabel="Аннулировать"
+          intro={`Сертификат ${revoking.number} (${revoking.student_name}) станет «Аннулирован». Отменить это нельзя.`}
+          isLoading={revoke.isPending}
+          label="Причина аннулирования"
+          title="Аннулировать сертификат"
+          onClose={() => setRevoking(null)}
+          onSubmit={(reason) => revoke.mutate({ row: revoking, reason })}
         />
       )}
     </>

@@ -32,7 +32,7 @@ export type CheckResult = {
   counts: { ready: number; issued: number; fix: number };
 };
 
-export type IssuedCert = { id: string; number: string; student_name: string; enrollment_id: string; status: CertStatus; issued_at: string };
+export type IssuedCert = { action: "issued" | "reissued"; id: string; number: string; student_name: string; enrollment_id: string; status: CertStatus; issued_at: string };
 
 export type CertRow = {
   id: string;
@@ -47,6 +47,7 @@ export type CertRow = {
   course_name: string | null;
   branch_name: string;
   instructor_name: string | null;
+  template_id: string;
   template_name: string;
   lang: CertLang;
   comment: string | null;
@@ -63,9 +64,35 @@ export function progressLabel(done: number, total: number): string {
   return `${done} из ${total}`;
 }
 
-/** Rows the user may tick: ready ones only (issued and «нужно исправить» stay unticked and disabled). */
+/** Rows the user may tick: ready ones, and those already issued (they are reissued). */
 export function selectable(items: CheckItem[]): CheckItem[] {
-  return items.filter((i) => i.status === "ready");
+  return items.filter((i) => i.status !== "fix");
+}
+
+/** Ticked rows: the ready ones unless unticked; an issued one only when ticked by hand, since reissuing replaces it. */
+export function picked(items: CheckItem[], flipped: ReadonlySet<string>): CheckItem[] {
+  return selectable(items).filter((i) => (i.status === "ready") !== flipped.has(i.enrollment_id));
+}
+
+export type ReissueForm = {
+  template_id: string;
+  lang: CertLang;
+  custom: Record<string, string>;
+  fields: { key: string; label: string; type: "text" | "date"; value: string }[];
+};
+
+/** The hand-typed values to send: the old ones plus the fields actually changed. */
+export function reissueCustom(form: ReissueForm, edits: Record<string, string>): Record<string, string> {
+  const out = { ...form.custom };
+
+  for (const f of form.fields) {
+    const value = edits[f.key];
+
+    if (value === undefined || value === f.value || (f.type === "date" && !value)) continue;
+    out[f.key] = value;
+  }
+
+  return out;
 }
 
 export function issueLabel(count: number): string {
